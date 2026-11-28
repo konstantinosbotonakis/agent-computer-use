@@ -4,8 +4,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 
-const CLI = new URL("../bin/agent-computer-use.mjs", import.meta.url).pathname;
+const CLI = fileURLToPath(new URL("../bin/agent-computer-use.mjs", import.meta.url));
 
 test("the MCP server lists its tools and explains when Chrome is unreachable", async (t) => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "acu-"));

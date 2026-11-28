@@ -14,7 +14,9 @@ import {
   NATIVE_HOST_NAME,
   STATE_DIR,
 } from "../src/paths.mjs";
+import { deleteKey, readDefaultValue, setDefaultValue } from "../src/windows-registry.mjs";
 
+const IS_WINDOWS = process.platform === "win32";
 const PROJECT_DIR = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const EXTENSION_DIR = path.join(PROJECT_DIR, "extension");
 const HOST_FILES = ["native-host.mjs", "native-messaging.mjs", "paths.mjs"];
@@ -42,6 +44,32 @@ function nativeHostDirectories() {
     .map((directory) => path.join(directory, "NativeMessagingHosts"));
 }
 
+// On Windows, browsers find native hosts through a registry key whose default value is the
+// manifest path. One manifest in STATE_DIR serves every browser. A browser counts as installed
+// when its user data folder exists.
+const WINDOWS_MANIFEST = path.join(STATE_DIR, `${NATIVE_HOST_NAME}.json`);
+const WINDOWS_BROWSERS = [
+  { name: "Chrome", userData: "Google/Chrome/User Data", key: "Software\\Google\\Chrome" },
+  { name: "Chromium", userData: "Chromium/User Data", key: "Software\\Chromium" },
+  { name: "Edge", userData: "Microsoft/Edge/User Data", key: "Software\\Microsoft\\Edge" },
+  { name: "Brave", userData: "BraveSoftware/Brave-Browser/User Data", key: "Software\\BraveSoftware\\Brave-Browser" },
+].map((browser) => ({ ...browser, key: `HKCU\\${browser.key}\\NativeMessagingHosts\\${NATIVE_HOST_NAME}` }));
+
+function installedWindowsBrowsers() {
+  const localAppData = process.env.LOCALAPPDATA ?? path.join(os.homedir(), "AppData", "Local");
+  return WINDOWS_BROWSERS.filter((browser) => fs.existsSync(path.join(localAppData, browser.userData)));
+}
+
+function hostManifest(manifestPath, extraIds) {
+  return {
+    name: NATIVE_HOST_NAME,
+    description: "Agent Computer Use bridge between local coding agents and the browser extension",
+    path: HOST_LAUNCHER,
+    type: "stdio",
+    allowed_origins: allowedOrigins(manifestPath, extraIds),
+  };
+}
+
 // The unpacked extension always has EXTENSION_ID. A Chrome Web Store install has the ID the
 // store assigned, passed with --extension-id. IDs allowed by an earlier install are kept.
 function allowedOrigins(manifestPath, extraIds) {
@@ -57,8 +85,8 @@ function allowedOrigins(manifestPath, extraIds) {
 }
 
 async function install(extraIds) {
-  if (process.platform !== "darwin" && process.platform !== "linux") {
-    throw new Error("Agent Computer Use supports macOS and Linux.");
+  if (process.platform !== "darwin" && process.platform !== "linux" && !IS_WINDOWS) {
+    throw new Error("Agent Computer Use supports macOS, Linux and Windows.");
   }
   fs.mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
 
@@ -71,21 +99,25 @@ async function install(extraIds) {
 
   // Chrome starts native hosts with a minimal environment, so the launcher names node by its full path.
   const hostScript = path.join(INSTALLED_HOST_DIR, "native-host.mjs");
-  fs.writeFileSync(HOST_LAUNCHER, `#!/bin/sh\nexec "${process.execPath}" "${hostScript}"\n`, { mode: 0o755 });
-  const directories = nativeHostDirectories();
-  if (directories.length === 0) throw new Error("No Chrome, Chromium, Brave or Edge profile folder was found.");
-  for (const directory of directories) {
-    const manifestPath = path.join(directory, `${NATIVE_HOST_NAME}.json`);
-    const manifest = {
-      name: NATIVE_HOST_NAME,
-      description: "Agent Computer Use bridge between local coding agents and the browser extension",
-      path: HOST_LAUNCHER,
-      type: "stdio",
-      allowed_origins: allowedOrigins(manifestPath, extraIds),
-    };
-    fs.mkdirSync(directory, { recursive: true });
-    fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
-    console.log(`Registered the native host for ${path.dirname(directory)}`);
+  if (IS_WINDOWS) {
+    fs.writeFileSync(HOST_LAUNCHER, `@echo off\r\n"${process.execPath}" "${hostScript}" %*\r\n`);
+    const browsers = installedWindowsBrowsers();
+    if (browsers.length === 0) throw new Error("No Chrome, Chromium, Brave or Edge profile folder was found.");
+    fs.writeFileSync(WINDOWS_MANIFEST, JSON.stringify(hostManifest(WINDOWS_MANIFEST, extraIds), null, 2) + "\n");
+    for (const browser of browsers) {
+      await setDefaultValue(browser.key, WINDOWS_MANIFEST);
+      console.log(`Registered the native host for ${browser.name} (${browser.key})`);
+    }
+  } else {
+    fs.writeFileSync(HOST_LAUNCHER, `#!/bin/sh\nexec "${process.execPath}" "${hostScript}"\n`, { mode: 0o755 });
+    const directories = nativeHostDirectories();
+    if (directories.length === 0) throw new Error("No Chrome, Chromium, Brave or Edge profile folder was found.");
+    for (const directory of directories) {
+      const manifestPath = path.join(directory, `${NATIVE_HOST_NAME}.json`);
+      fs.mkdirSync(directory, { recursive: true });
+      fs.writeFileSync(manifestPath, JSON.stringify(hostManifest(manifestPath, extraIds), null, 2) + "\n");
+      console.log(`Registered the native host for ${path.dirname(directory)}`);
+    }
   }
   if (process.platform === "darwin") {
     try {
@@ -95,9 +127,14 @@ async function install(extraIds) {
       console.log(`Skipped the macOS desktop tools: ${error.message}`);
     }
   }
+  // On Windows npx is a .cmd script, which agents can only start through cmd.
   const mcpCommand = RUNS_FROM_NPM
-    ? `command: npx\n   args:    ["-y", "${PACKAGE.name}", "mcp"]`
-    : `command: ${process.execPath}\n   args:    ["${CLI_SCRIPT}", "mcp"]`;
+    ? IS_WINDOWS
+      ? `command: cmd\n   args:    ["/c", "npx", "-y", "${PACKAGE.name}", "mcp"]`
+      : `command: npx\n   args:    ["-y", "${PACKAGE.name}", "mcp"]`
+    : IS_WINDOWS
+      ? `command: ${process.execPath}\n   args:    [${JSON.stringify(CLI_SCRIPT)}, "mcp"]`
+      : `command: ${process.execPath}\n   args:    ["${CLI_SCRIPT}", "mcp"]`;
   console.log(`
 Next steps:
 1. Open chrome://extensions, turn on Developer mode, click "Load unpacked" and choose:
@@ -108,9 +145,15 @@ Next steps:
 3. Check the setup: ${RUNS_FROM_NPM ? `npx ${PACKAGE.name} doctor` : `node ${CLI_SCRIPT} doctor`}`);
 }
 
-function uninstall() {
-  for (const directory of nativeHostDirectories()) {
-    fs.rmSync(path.join(directory, `${NATIVE_HOST_NAME}.json`), { force: true });
+async function uninstall() {
+  if (IS_WINDOWS) {
+    // Every browser's key, in case a browser was removed since install.
+    for (const browser of WINDOWS_BROWSERS) await deleteKey(browser.key);
+    fs.rmSync(WINDOWS_MANIFEST, { force: true });
+  } else {
+    for (const directory of nativeHostDirectories()) {
+      fs.rmSync(path.join(directory, `${NATIVE_HOST_NAME}.json`), { force: true });
+    }
   }
   fs.rmSync(HOST_LAUNCHER, { force: true });
   fs.rmSync(INSTALLED_HOST_DIR, { recursive: true, force: true });
@@ -148,8 +191,17 @@ async function doctor() {
     healthy &&= ok;
     console.log(`${ok ? "ok  " : "FAIL"} ${message}`);
   };
-  const manifests = nativeHostDirectories().filter((directory) => fs.existsSync(path.join(directory, `${NATIVE_HOST_NAME}.json`)));
-  report(manifests.length > 0, manifests.length ? `native host registered for ${manifests.length} browser(s)` : "native host not registered: run agent-computer-use install");
+  if (IS_WINDOWS) {
+    const registered = [];
+    for (const browser of WINDOWS_BROWSERS) {
+      if ((await readDefaultValue(browser.key)) === WINDOWS_MANIFEST) registered.push(browser.name);
+    }
+    const ok = registered.length > 0 && fs.existsSync(WINDOWS_MANIFEST);
+    report(ok, ok ? `native host registered for ${registered.length} browser(s): ${registered.join(", ")}` : "native host not registered: run agent-computer-use install");
+  } else {
+    const manifests = nativeHostDirectories().filter((directory) => fs.existsSync(path.join(directory, `${NATIVE_HOST_NAME}.json`)));
+    report(manifests.length > 0, manifests.length ? `native host registered for ${manifests.length} browser(s)` : "native host not registered: run agent-computer-use install");
+  }
   report(fs.existsSync(HOST_LAUNCHER), fs.existsSync(HOST_LAUNCHER) ? `host launcher at ${HOST_LAUNCHER}` : "host launcher missing: run agent-computer-use install");
   try {
     const { version } = await ping();
@@ -181,7 +233,7 @@ if (command === "install") {
   const extraIds = options.flatMap((option, index) => (option === "--extension-id" ? [options[index + 1]] : []));
   await install(extraIds);
 }
-else if (command === "uninstall") uninstall();
+else if (command === "uninstall") await uninstall();
 else if (command === "doctor") await doctor();
 else if (command === "mcp") await (await import("../src/mcp-server.mjs")).startMcpServer();
 else console.log("Usage: agent-computer-use <install [--extension-id <id>] | uninstall | doctor | mcp>");

@@ -12,13 +12,15 @@ It works through a Chrome extension. Chrome's remote debugging stays off, so the
 
 ## Install
 
-You need macOS or Linux, Chrome, Chromium, Brave or Edge 116 or later, and Node.js 20 or later.
+You need macOS, Linux or Windows 10 or later, Chrome, Chromium, Brave or Edge 116 or later, and Node.js 20 or later. The browser tools work on all three systems. The [Mac app tools](#mac-apps-macos) are macOS-only.
 
 ```sh
 npx @csltd/agent-computer-use install
 ```
 
 `install` registers the native host for every Chromium-based browser it finds and copies the host and the extension to `~/.agent-computer-use`, so nothing depends on the npx cache.
+
+On Windows, run the same command in PowerShell or Command Prompt. `~` is your user folder, so the files go to `%USERPROFILE%\.agent-computer-use`. `install` finds browsers by their `%LOCALAPPDATA%` profile folders, writes the host manifest to `%USERPROFILE%\.agent-computer-use`, and points each browser's `HKEY_CURRENT_USER\Software\...\NativeMessagingHosts\com.agentcomputeruse.host` registry key at it. No administrator rights are needed.
 
 Then:
 
@@ -32,7 +34,7 @@ After upgrading the package, run `install` again and reload the extension. `doct
 
 ## Add it to your agent
 
-The MCP server is `npx -y @csltd/agent-computer-use mcp`. Use the full path to `npx` if your agent does not inherit your shell's `PATH`.
+The MCP server is `npx -y @csltd/agent-computer-use mcp`. Use the full path to `npx` if your agent does not inherit your shell's `PATH`. On Windows, `npx` is a `.cmd` script that most agents can only start through `cmd`, so use `cmd` as the command and put `/c`, `npx` in front of the arguments, for example `claude mcp add -s user agent-computer-use -- cmd /c npx -y @csltd/agent-computer-use mcp`.
 
 Codex (`~/.codex/config.toml`):
 
@@ -78,7 +80,7 @@ flowchart LR
   E -->|chrome.debugger| T[Agent tabs in the background]
 ```
 
-- Chrome starts the native host when the extension loads. The host listens on a Unix socket that only your user account can open.
+- Chrome starts the native host when the extension loads. The host listens on a Unix socket that only your user account can open. On Windows it listens on a named pipe, `\\.\pipe\agent-computer-use-<hash>`, instead.
 - Each agent runs `agent-computer-use mcp`, which connects to that socket and exposes browser tools.
 - The extension opens agent tabs with `active: false`, puts them in a tab group named after the task, and forwards the agent's DevTools commands to those tabs through `chrome.debugger`.
 - Clicks and key presses go straight to the page as DevTools input events. Pages see real, trusted events, and your pointer stays where it is.
@@ -137,6 +139,7 @@ macOS grants Accessibility and Screen Recording to the app that starts the agent
 
 - Only this extension can start the native host: its manifest lists the extension's ID in `allowed_origins`.
 - The socket lives in `~/.agent-computer-use` with mode `600`, so only processes running as your user can connect. Any such process can use the tools, which is the same trust level as your user account.
+- On Windows the named pipe keeps Windows' default access rules: full access for your account, administrators and SYSTEM, and read-only access for everyone else. Read-only access is not enough to send commands, so other standard accounts cannot use the tools, but administrators can. Pipe names are shared by the whole machine, and another account that knows your user name and folder could create the pipe first.
 - An agent can only send commands to tabs it opened or claimed. `tab_claim` accepts any tab id, so tell your agents to claim a tab only when you ask.
 - Agents can read and change everything in the tabs they control, including signed-in sessions. Keep that in mind before you point an agent at an account.
 - On macOS, agents can read and operate every app the user can, through the permissions of the app that runs them.
@@ -155,7 +158,8 @@ Nothing is sent to the developer or any server. The extension passes page conten
 - Chrome slows timers and animations in background tabs.
 - Mac apps built without accessibility support, such as some games and canvas-drawn apps, show few or no controls in `desktop_snapshot`.
 - Menu commands and shortcuts that act on the current selection only work in the front app. Call `desktop_focus` first.
-- Windows is not supported yet, because native host registration there needs the registry.
+- The desktop tools are macOS-only. On Windows and Linux the MCP server offers the browser tools only.
+- On Windows and Linux, shortcuts use `Control` rather than `Meta`, for example `Control+a` to select all.
 
 ## Uninstall
 
@@ -163,7 +167,7 @@ Nothing is sent to the developer or any server. The extension passes page conten
 npx @csltd/agent-computer-use uninstall
 ```
 
-Then remove the extension at `chrome://extensions` and the MCP entry from your agents.
+On Windows this also deletes the registry keys `install` added. Then remove the extension at `chrome://extensions` and the MCP entry from your agents.
 
 ## Development
 
@@ -177,6 +181,7 @@ node bin/agent-computer-use.mjs install
 
 Running `install` from a checkout prints MCP settings that point at the checkout. While developing, load the extension unpacked from the repository's `extension` folder so a reload picks up your changes.
 
+- The [test workflow](.github/workflows/test.yml) runs `npm test` on Linux, macOS and Windows for every pull request. On Windows the install test replaces `reg.exe` with a fake (`test/fixtures/fake-registry.mjs`), so it never writes to the real registry.
 - `npm run package:store` builds the Chrome Web Store upload in `dist/`.
 - To release, set the same version in `package.json`, `package-lock.json` and `extension/manifest.json` (`npm version <x.y.z> --no-git-tag-version` updates the first two), push to `main`, then publish a GitHub release tagged `v<x.y.z>`. The [publish workflow](.github/workflows/publish.yml) checks the versions, runs the tests on macOS and publishes to npm through trusted publishing.
 - `node scripts/render-store-images.mjs` renders the store screenshots and promo tile in `store/images` from the HTML in `store/`.

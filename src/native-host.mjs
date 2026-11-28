@@ -1,6 +1,6 @@
 // Chrome starts this process when the Agent Computer Use extension connects to it. It bridges
 // the extension, which speaks native messaging on stdin and stdout, and local agents, which
-// send JSON lines over a Unix socket that only the current user can open.
+// send JSON lines over a Unix socket that only the current user can open (a named pipe on Windows).
 //
 // Agent to extension: { id, op, params } gains an "agent" field naming the socket it came from.
 // Extension to agent: responses { agent, id, result | error } and events { agent, event, params }
@@ -63,8 +63,20 @@ function acceptAgent(socket) {
 }
 
 fs.mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
-fs.chmodSync(STATE_DIR, 0o700);
-// A socket left by an earlier host is stale: Chrome runs one host per extension connection.
-fs.rmSync(BROKER_SOCKET, { force: true });
 const server = net.createServer(acceptAgent);
-server.listen(BROKER_SOCKET, () => fs.chmodSync(BROKER_SOCKET, 0o600));
+if (process.platform === "win32") {
+  // BROKER_SOCKET is a named pipe there. It goes away with the host that created it, so there is
+  // nothing stale to remove, and file modes do not apply. The host of the previous extension
+  // connection can still hold the name for a moment while it exits, so retry for a few seconds.
+  let attempts = 0;
+  server.on("error", (error) => {
+    if (error.code !== "EADDRINUSE" || ++attempts > 40) throw error;
+    setTimeout(() => server.listen(BROKER_SOCKET), 250);
+  });
+  server.listen(BROKER_SOCKET);
+} else {
+  fs.chmodSync(STATE_DIR, 0o700);
+  // A socket left by an earlier host is stale: Chrome runs one host per extension connection.
+  fs.rmSync(BROKER_SOCKET, { force: true });
+  server.listen(BROKER_SOCKET, () => fs.chmodSync(BROKER_SOCKET, 0o600));
+}

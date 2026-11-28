@@ -4,10 +4,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 
-const CLI = new URL("../bin/agent-computer-use.mjs", import.meta.url).pathname;
+const CLI = fileURLToPath(new URL("../bin/agent-computer-use.mjs", import.meta.url));
+const FAKE_REGISTRY = new URL("./fixtures/fake-registry.mjs", import.meta.url).href;
 
-test("install copies the host and extension and registers them with Chrome", (t) => {
+test("install copies the host and extension and registers them with Chrome", { skip: process.platform === "win32" }, (t) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "acu-home-"));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const chromeDir = path.join(home, process.platform === "darwin" ? "Library/Application Support/Google/Chrome" : ".config/google-chrome");
@@ -30,4 +32,64 @@ test("install copies the host and extension and registers them with Chrome", (t)
   execFileSync(process.execPath, [CLI, "uninstall"], { env });
   assert.equal(fs.existsSync(path.join(stateDir, "host")), false);
   assert.equal(fs.existsSync(path.join(chromeDir, "NativeMessagingHosts", "com.agentcomputeruse.host.json")), false);
+});
+
+test("on Windows, install registers the host in the registry for the installed browsers", { skip: process.platform !== "win32" }, (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "acu-home-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const localAppData = path.join(home, "AppData", "Local");
+  fs.mkdirSync(path.join(localAppData, "Google", "Chrome", "User Data"), { recursive: true });
+  fs.mkdirSync(path.join(localAppData, "Microsoft", "Edge", "User Data"), { recursive: true });
+  const stateDir = path.join(home, ".agent-computer-use");
+  const registryFile = path.join(home, "registry.json");
+  const env = { ...process.env, USERPROFILE: home, LOCALAPPDATA: localAppData, AGENT_COMPUTER_USE_HOME: stateDir, ACU_TEST_REGISTRY: registryFile };
+  const run = (...args) => execFileSync(process.execPath, ["--import", FAKE_REGISTRY, CLI, ...args], { env, encoding: "utf8" });
+  const readRegistry = () => (fs.existsSync(registryFile) ? JSON.parse(fs.readFileSync(registryFile, "utf8")) : {});
+
+  run("install");
+
+  for (const file of ["native-host.mjs", "native-messaging.mjs", "paths.mjs"]) {
+    assert.ok(fs.existsSync(path.join(stateDir, "host", file)), `host/${file} was copied`);
+  }
+  assert.ok(fs.existsSync(path.join(stateDir, "extension", "manifest.json")));
+  const launcherPath = path.join(stateDir, "native-host.cmd");
+  assert.equal(
+    fs.readFileSync(launcherPath, "utf8"),
+    `@echo off\r\n"${process.execPath}" "${path.join(stateDir, "host", "native-host.mjs")}" %*\r\n`,
+  );
+  const manifestPath = path.join(stateDir, "com.agentcomputeruse.host.json");
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+  assert.equal(manifest.path, launcherPath);
+  assert.deepEqual(manifest.allowed_origins, ["chrome-extension://ihapafjdgdhggebaglklkgenffidmejp/"]);
+  // Chromium and Brave have no user data folder, so they are not registered.
+  assert.deepEqual(readRegistry(), {
+    "HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\com.agentcomputeruse.host": manifestPath,
+    "HKCU\\Software\\Microsoft\\Edge\\NativeMessagingHosts\\com.agentcomputeruse.host": manifestPath,
+  });
+
+  // A second install with a store ID keeps the origins allowed before.
+  const storeId = "abcdefghijklmnopabcdefghijklmnop";
+  run("install", "--extension-id", storeId);
+  assert.deepEqual(JSON.parse(fs.readFileSync(manifestPath, "utf8")).allowed_origins, [
+    "chrome-extension://ihapafjdgdhggebaglklkgenffidmejp/",
+    `chrome-extension://${storeId}/`,
+  ]);
+
+  // No host is running, so doctor fails, but it finds the registration first.
+  let doctorOutput;
+  try {
+    run("doctor");
+  } catch (error) {
+    doctorOutput = error.stdout;
+  }
+  assert.match(doctorOutput, /^ok {3}native host registered for 2 browser\(s\): Chrome, Edge$/m);
+  assert.match(doctorOutput, /^ok {3}host launcher at /m);
+  assert.match(doctorOutput, /^FAIL extension not reachable \(ENOENT\)/m);
+
+  run("uninstall");
+  assert.deepEqual(readRegistry(), {});
+  assert.equal(fs.existsSync(path.join(stateDir, "host")), false);
+  assert.equal(fs.existsSync(path.join(stateDir, "extension")), false);
+  assert.equal(fs.existsSync(launcherPath), false);
+  assert.equal(fs.existsSync(manifestPath), false);
 });

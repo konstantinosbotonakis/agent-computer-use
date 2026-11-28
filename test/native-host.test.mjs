@@ -5,9 +5,11 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { createMessageReader, encodeMessage } from "../src/native-messaging.mjs";
+import { brokerSocketPath } from "../src/paths.mjs";
 
-const HOST_SCRIPT = new URL("../src/native-host.mjs", import.meta.url).pathname;
+const HOST_SCRIPT = fileURLToPath(new URL("../src/native-host.mjs", import.meta.url));
 
 function nextValue(queue) {
   return new Promise((resolve) => {
@@ -29,6 +31,23 @@ async function waitForFile(file) {
   throw new Error(`${file} did not appear`);
 }
 
+// A named pipe cannot be checked for without connecting to it, so keep trying to connect.
+async function connectWhenListening(socketPath) {
+  for (let attempt = 0; ; attempt++) {
+    const socket = net.createConnection(socketPath);
+    try {
+      await new Promise((resolve, reject) => {
+        socket.once("connect", resolve);
+        socket.once("error", reject);
+      });
+      return socket;
+    } catch (error) {
+      if (attempt >= 100) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  }
+}
+
 test("the host routes messages between agents and the extension", async (t) => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "acu-"));
   const host = spawn(process.execPath, [HOST_SCRIPT], { env: { ...process.env, AGENT_COMPUTER_USE_HOME: stateDir } });
@@ -41,15 +60,16 @@ test("the host routes messages between agents and the extension", async (t) => {
   const toExtension = { items: [], waiters: [] };
   host.stdout.on("data", createMessageReader((message) => pushValue(toExtension, message)));
 
-  const socketPath = path.join(stateDir, "broker.sock");
-  await waitForFile(socketPath);
-  assert.equal(fs.statSync(socketPath).mode & 0o777, 0o600);
+  const socketPath = brokerSocketPath(stateDir);
+  if (process.platform !== "win32") {
+    await waitForFile(socketPath);
+    assert.equal(fs.statSync(socketPath).mode & 0o777, 0o600);
+  }
 
-  const agent = net.createConnection(socketPath);
+  const agent = await connectWhenListening(socketPath);
   const toAgent = { items: [], waiters: [] };
   agent.setEncoding("utf8");
   agent.on("data", (chunk) => chunk.split("\n").filter(Boolean).forEach((line) => pushValue(toAgent, JSON.parse(line))));
-  await new Promise((resolve) => agent.once("connect", resolve));
 
   agent.write(JSON.stringify({ id: 7, op: "ping" }) + "\n");
   const request = await nextValue(toExtension);
@@ -63,4 +83,12 @@ test("the host routes messages between agents and the extension", async (t) => {
 
   agent.end();
   assert.deepEqual(await nextValue(toExtension), { agent: 1, op: "agent.disconnected" });
+});
+
+test("the broker is a socket in the state folder, or on Windows a named pipe per user and folder", () => {
+  assert.equal(brokerSocketPath("/home/me/.agent-computer-use", "linux"), path.join("/home/me/.agent-computer-use", "broker.sock"));
+  const pipe = brokerSocketPath(String.raw`C:\Users\me\.agent-computer-use`, "win32");
+  assert.match(pipe, /^\\\\\.\\pipe\\agent-computer-use-[0-9a-f]{16}$/);
+  assert.equal(brokerSocketPath(String.raw`C:\Users\me\.agent-computer-use`, "win32"), pipe);
+  assert.notEqual(brokerSocketPath(String.raw`D:\other-state`, "win32"), pipe);
 });
