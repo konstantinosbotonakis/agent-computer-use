@@ -2,15 +2,13 @@ import fs from "node:fs";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 
-// The idle detach timers last two minutes, and must not keep the test process running.
-const unrefTimeout = (callback, delay, ...args) => setTimeout(callback, delay, ...args).unref();
 
 const BACKGROUND = fileURLToPath(new URL("../extension/background.js", import.meta.url));
 export const MANIFEST = JSON.parse(fs.readFileSync(fileURLToPath(new URL("../extension/manifest.json", import.meta.url)), "utf8"));
 
 // Runs extension/background.js against a small fake of the chrome.* API, and plays the native
 // host: send() delivers a request and resolves with the extension's answer.
-export function loadExtension({ windows = [], email = "me@example.com", identityFails = false, brands, userAgent = "Mozilla/5.0 Chrome/130", brave, holdAttach = false, hold = [] } = {}) {
+export function loadExtension({ windows = [], email = "me@example.com", identityFails = false, brands, userAgent = "Mozilla/5.0 Chrome/130", brave, holdAttach = false, hold = [], ownBuildId = "" } = {}) {
   const calls = [];
   // Objects made inside the extension's context have another Object prototype, so copy them.
   const record = (...call) => calls.push(JSON.parse(JSON.stringify(call)));
@@ -18,6 +16,25 @@ export function loadExtension({ windows = [], email = "me@example.com", identity
   const hostMessages = [];
   const state = { windows: [...windows], tabs: [], groups: [], nextId: 100, cdpResults: {}, storage: {} };
   const attachGates = [];
+  // Timers of 30 seconds or more (the idle detach, the ping every minute) never fire by themselves,
+  // and so cannot keep the test process running. fireTimers(delay) runs the ones with that delay.
+  const longTimers = [];
+  const fakeSetTimeout = (callback, delay, ...args) => {
+    if (delay < 30_000) return setTimeout(callback, delay, ...args).unref();
+    const timer = { callback: () => callback(...args), delay };
+    longTimers.push(timer);
+    return timer;
+  };
+  const fakeClearTimeout = (timer) => {
+    const at = longTimers.indexOf(timer);
+    if (at >= 0) longTimers.splice(at, 1);
+    else clearTimeout(timer);
+  };
+  // The extension reads build-id.txt from its own folder, and says so when there is none.
+  const fakeFetch = async (url) => {
+    const found = url.endsWith("/build-id.txt") && ownBuildId;
+    return { ok: Boolean(found), text: async () => `${ownBuildId}\n` };
+  };
   // hold: ["create", "get"] makes tabs.create and tabs.get wait until the test calls release(name).
   const gates = {};
   // After the first release, that call no longer waits.
@@ -38,6 +55,8 @@ export function loadExtension({ windows = [], email = "me@example.com", identity
     runtime: {
       connectNative: () => port,
       id: "abcdefghijklmnopabcdefghijklmnop",
+      getURL: (file) => `chrome-extension://abcdefghijklmnopabcdefghijklmnop/${file}`,
+      reload: () => record("runtime.reload"),
       getManifest: () => MANIFEST,
       onStartup: event("startup"),
       onInstalled: event("installed"),
@@ -150,7 +169,7 @@ export function loadExtension({ windows = [], email = "me@example.com", identity
     },
   };
   const navigator = { userAgent, userAgentData: brands ? { brands: brands.map((brand) => ({ brand })) } : undefined, brave };
-  vm.runInNewContext(fs.readFileSync(BACKGROUND, "utf8"), { chrome, navigator, console, setTimeout: unrefTimeout, clearTimeout, Date, URL, crypto: globalThis.crypto }, { filename: BACKGROUND });
+  vm.runInNewContext(fs.readFileSync(BACKGROUND, "utf8"), { chrome, navigator, console, setTimeout: fakeSetTimeout, clearTimeout: fakeClearTimeout, fetch: fakeFetch, Date, URL, crypto: globalThis.crypto }, { filename: BACKGROUND });
 
   let nextId = 1;
   return {
@@ -165,6 +184,7 @@ export function loadExtension({ windows = [], email = "me@example.com", identity
         pending.set(id, resolve);
         listeners["host.message"]({ agent, id, op, params });
       }),
+    fireTimers: (delay) => longTimers.filter((timer) => timer.delay === delay).forEach((timer) => (longTimers.splice(longTimers.indexOf(timer), 1), timer.callback())),
     // What the host tells the extension when an agent's connection to it closes.
     disconnectAgent: (agent) => listeners["host.message"]({ op: "agent.disconnected", agent }),
     release: (name) => {

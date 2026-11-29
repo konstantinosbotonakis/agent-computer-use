@@ -172,7 +172,7 @@ test("the host answers the extension's ping itself, and does not pass it to agen
   await new Promise((resolve) => agent.once("connect", resolve));
 
   host.stdin.write(encodeMessage({ op: "host.ping" }));
-  assert.deepEqual(await nextValue(toExtension), { op: "host.pong" });
+  assert.deepEqual(await nextValue(toExtension), { op: "host.pong", buildId: "" }, "run from a checkout, there is no build id file");
   await new Promise((resolve) => setTimeout(resolve, 50));
   assert.deepEqual(received, [], "the agent heard nothing");
   agent.destroy();
@@ -238,6 +238,30 @@ test("an agent cannot send the host's or the extension's own operations", async 
   }
   agent.write(JSON.stringify({ id: 5, op: "ping" }) + "\n");
   assert.deepEqual(await nextValue(toExtension), { id: 5, op: "ping", agent: 1 }, "nothing before it reached the extension");
+});
+
+test("the host's answer to a ping carries the build id from its folder, read fresh each time", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "acu-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  // An installed host is a copy of these files, with the build id install wrote beside them.
+  const hostDir = path.join(root, "host");
+  fs.mkdirSync(hostDir);
+  for (const file of ["native-host.mjs", "native-messaging.mjs", "paths.mjs"]) fs.copyFileSync(path.join(path.dirname(HOST_SCRIPT), file), path.join(hostDir, file));
+  fs.writeFileSync(path.join(hostDir, "build-id.txt"), "0123456789abcdef\n");
+  const stateDir = path.join(root, "state");
+  const host = spawn(process.execPath, [path.join(hostDir, "native-host.mjs")], { env: { ...process.env, AGENT_COMPUTER_USE_HOME: stateDir } });
+  t.after(() => host.kill());
+  const toExtension = { items: [], waiters: [] };
+  host.stdout.on("data", createMessageReader((message) => pushValue(toExtension, message)));
+
+  host.stdin.write(encodeMessage({ op: "host.ping" }));
+  assert.deepEqual(await nextValue(toExtension), { op: "host.pong", buildId: "0123456789abcdef" });
+  fs.writeFileSync(path.join(hostDir, "build-id.txt"), "fedcba9876543210\n"); // a newer install
+  host.stdin.write(encodeMessage({ op: "host.ping" }));
+  assert.deepEqual(await nextValue(toExtension), { op: "host.pong", buildId: "fedcba9876543210" });
+  fs.rmSync(path.join(hostDir, "build-id.txt")); // an install is in the middle of replacing the folder
+  host.stdin.write(encodeMessage({ op: "host.ping" }));
+  assert.deepEqual(await nextValue(toExtension), { op: "host.pong", buildId: "" });
 });
 
 test("the broker is a socket in the state folder, or on Windows a named pipe per user and folder", () => {

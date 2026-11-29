@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,6 +22,7 @@ const IS_WINDOWS = process.platform === "win32";
 const PROJECT_DIR = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const EXTENSION_DIR = path.join(PROJECT_DIR, "extension");
 const HOST_FILES = ["native-host.mjs", "native-messaging.mjs", "paths.mjs"];
+const BUILD_ID_FILE = "build-id.txt";
 const CLI_SCRIPT = fileURLToPath(import.meta.url);
 const PACKAGE = JSON.parse(fs.readFileSync(path.join(PROJECT_DIR, "package.json"), "utf8"));
 const RUNS_FROM_NPM = PROJECT_DIR.split(path.sep).includes("node_modules");
@@ -70,6 +72,29 @@ function allowedOrigins(manifestPath, extraIds) {
   return [...origins];
 }
 
+// The files under a folder, as paths relative to it. (readdirSync can do this itself from Node 20.1, but
+// the package supports 20.0.)
+function listFiles(directory, prefix = "") {
+  return fs.readdirSync(path.join(directory, prefix), { withFileTypes: true }).flatMap((entry) => {
+    const relative = path.join(prefix, entry.name);
+    return entry.isDirectory() ? listFiles(directory, relative) : [relative];
+  });
+}
+
+// A short hash of the extension's files and the host's, which changes whenever install would
+// replace either. Install writes it next to both, and the extension reloads itself when the host
+// reports a different one than the extension was loaded with.
+function buildId() {
+  const hash = crypto.createHash("sha256");
+  const files = listFiles(EXTENSION_DIR)
+    .filter((name) => !name.endsWith(".DS_Store") && name !== BUILD_ID_FILE)
+    .map((name) => ["extension", name, path.join(EXTENSION_DIR, name)])
+    .concat(HOST_FILES.map((name) => ["host", name, path.join(PROJECT_DIR, "src", name)]))
+    .sort((a, b) => `${a[0]}/${a[1]}`.localeCompare(`${b[0]}/${b[1]}`));
+  for (const [kind, name, file] of files) hash.update(`${kind}/${name}\0`).update(fs.readFileSync(file)).update("\0");
+  return hash.digest("hex").slice(0, 16);
+}
+
 async function install(extraIds) {
   if (process.platform !== "darwin" && process.platform !== "linux" && !IS_WINDOWS) {
     throw new Error("Agent Computer Use supports macOS, Linux and Windows.");
@@ -82,6 +107,9 @@ async function install(extraIds) {
   for (const file of HOST_FILES) fs.copyFileSync(path.join(PROJECT_DIR, "src", file), path.join(INSTALLED_HOST_DIR, file));
   fs.rmSync(INSTALLED_EXTENSION_DIR, { recursive: true, force: true });
   fs.cpSync(EXTENSION_DIR, INSTALLED_EXTENSION_DIR, { recursive: true, filter: (source) => !source.endsWith(".DS_Store") });
+  const id = buildId();
+  fs.writeFileSync(path.join(INSTALLED_EXTENSION_DIR, BUILD_ID_FILE), id + "\n");
+  fs.writeFileSync(path.join(INSTALLED_HOST_DIR, BUILD_ID_FILE), id + "\n");
 
   // Chrome starts native hosts with a minimal environment, so the launcher names node by its full
   // path. Homebrew's own folder for the running version is gone after the next brew upgrade, so

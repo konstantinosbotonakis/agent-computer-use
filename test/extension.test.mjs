@@ -776,3 +776,65 @@ test("without readable storage, ping says no token and the host goes without a p
   extension.state.storageFails = true;
   assert.equal((await extension.send("ping")).result.profileToken, "");
 });
+
+const reloads = (extension) => extension.calls.filter(([name]) => name === "runtime.reload").length;
+const pong = async (extension, buildId) => {
+  extension.listeners["host.message"]({ op: "host.pong", buildId });
+  await nextTurn();
+};
+
+test("the extension reloads itself when the host reports another build, once for each build", async () => {
+  const extension = loadExtension({ windows: [normalWindow(1)], ownBuildId: "build-one" });
+  await pong(extension, "build-one");
+  assert.equal(reloads(extension), 0, "the same build needs nothing");
+
+  await pong(extension, "build-two");
+  assert.equal(reloads(extension), 1);
+  assert.equal(extension.state.storage.reloadedForBuild, "build-two");
+
+  await pong(extension, "build-two");
+  await pong(extension, "build-two");
+  assert.equal(reloads(extension), 1, "it has reloaded for that build already, so a mismatch that stays does not loop");
+
+  await pong(extension, "build-three");
+  assert.equal(reloads(extension), 2, "a later install reloads it again");
+});
+
+test("a reload that already happened for this build is remembered across restarts of the extension", async () => {
+  const extension = loadExtension({ windows: [normalWindow(1)], ownBuildId: "build-one" });
+  extension.state.storage.reloadedForBuild = "build-two";
+  await pong(extension, "build-two");
+  assert.equal(reloads(extension), 0);
+});
+
+test("the extension does not reload when it has no build id, or the host has none", async () => {
+  const unpacked = loadExtension({ windows: [normalWindow(1)], ownBuildId: "" });
+  await pong(unpacked, "build-two");
+  assert.equal(reloads(unpacked), 0, "an extension loaded from a checkout, or from the store, has no build id");
+
+  const oldHost = loadExtension({ windows: [normalWindow(1)], ownBuildId: "build-one" });
+  await pong(oldHost, undefined);
+  await pong(oldHost, "");
+  assert.equal(reloads(oldHost), 0, "a host from before build ids says nothing");
+});
+
+test("the extension does not reload when it cannot keep a note that it did", async () => {
+  const extension = loadExtension({ windows: [normalWindow(1)], ownBuildId: "build-one" });
+  extension.state.storageFails = true;
+  await pong(extension, "build-two");
+  assert.equal(reloads(extension), 0);
+});
+
+test("the extension asks the host again every minute, so an install is noticed, and stops when the host goes", async () => {
+  const extension = loadExtension({ windows: [normalWindow(1)], ownBuildId: "build-one" });
+  const pings = () => extension.hostMessages.filter((message) => message.op === "host.ping").length;
+  assert.equal(pings(), 1);
+  extension.fireTimers(60_000);
+  assert.equal(pings(), 2);
+  extension.fireTimers(60_000);
+  assert.equal(pings(), 3);
+
+  extension.listeners["host.disconnect"]();
+  extension.fireTimers(60_000);
+  assert.equal(pings(), 3, "no more pings after the host has gone");
+});

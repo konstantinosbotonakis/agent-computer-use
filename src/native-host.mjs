@@ -10,10 +10,12 @@
 // go back to that socket without the "agent" field.
 //
 // The extension can also send { op: "host.ping" }, which the host answers itself with
-// { op: "host.pong" }, so the extension's popup can say whether the host is there.
+// { op: "host.pong", buildId }, so the extension's popup can say whether the host is there, and the
+// extension can tell when an install has replaced its files.
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { createLineReader, createMessageReader, encodeMessage } from "./native-messaging.mjs";
 import { HOSTS_DIR, hostSocketPath, STATE_DIR } from "./paths.mjs";
 
@@ -22,6 +24,14 @@ import { HOSTS_DIR, hostSocketPath, STATE_DIR } from "./paths.mjs";
 const MAX_MESSAGE_BYTES = 1_000_000;
 // A line that has not ended after this much is not a request, so the connection is dropped.
 const MAX_LINE_LENGTH = 8 * 1024 * 1024;
+
+function readBuildId() {
+  try {
+    return fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "build-id.txt"), "utf8").trim();
+  } catch {
+    return ""; // Not run from an install, or an install is in the middle of writing it.
+  }
+}
 
 const agentSockets = new Map(); // agent id -> socket
 let nextAgentId = 1;
@@ -38,9 +48,12 @@ function sendToAgent(agentId, message) {
 process.stdin.on(
   "data",
   createMessageReader((message) => {
-    // The extension asks whether the host is there, so its popup can say it is connected.
+    // The extension asks whether the host is there, so its popup can say it is connected. The
+    // answer carries the build id that install left next to this file, read each time so that it
+    // is the latest install's even when this process started earlier. The extension reloads itself
+    // when it is not the same as its own.
     if (message.op === "host.ping") {
-      sendToExtension({ op: "host.pong" });
+      sendToExtension({ op: "host.pong", buildId: readBuildId() });
       return;
     }
     const { agent, ...rest } = message;

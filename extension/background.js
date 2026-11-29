@@ -12,6 +12,12 @@ const RECONNECT_DELAY_MS = 10 * 1000;
 // Chrome shows its "started debugging this browser" bar while the debugger is attached, so
 // the worker detaches from a tab once its agent has been quiet for this long.
 const IDLE_DETACH_MS = 2 * 60 * 1000;
+// install writes a build id next to the extension's files and the host's. The worker reads its own
+// once, when it starts, and the host's comes with each answer to a ping, sent this often. When they
+// differ, install has replaced the files since this extension was loaded, and it reloads itself.
+// A Chrome Web Store install has no such file, and updates through the store instead.
+const BUILD_ID_FILE = "build-id.txt";
+const PING_INTERVAL_MS = 60 * 1000;
 
 // The DevTools commands the tools need, and no others, so an agent cannot read cookies, change
 // downloads, add scripts to every page and so on through this extension. src/browser.mjs sends
@@ -85,6 +91,39 @@ const OPENABLE_PROTOCOLS = new Set(["http:", "https:", "data:"]);
 const CONTROLLABLE_PROTOCOLS = new Set([...OPENABLE_PROTOCOLS, "chrome-error:"]);
 
 let hostPort = null;
+let pingTimer = null;
+const ownBuildId = (async () => {
+  try {
+    const response = await fetch(chrome.runtime.getURL(BUILD_ID_FILE));
+    return response.ok ? (await response.text()).trim() : "";
+  } catch {
+    return "";
+  }
+})();
+
+// Reloads the extension, once for each build the host reports, so a host whose build never matches
+// (an extension loaded from another folder, say) cannot make it reload again and again.
+async function reloadIfOutOfDate(hostBuildId) {
+  const own = await ownBuildId;
+  if (!own || !hostBuildId || own === hostBuildId) return;
+  try {
+    const { reloadedForBuild } = await chrome.storage.local.get("reloadedForBuild");
+    if (reloadedForBuild === hostBuildId) return;
+    await chrome.storage.local.set({ reloadedForBuild: hostBuildId });
+  } catch {
+    return; // Without storage there is no way to avoid a loop, so do not reload.
+  }
+  chrome.runtime.reload();
+}
+
+function schedulePing(port) {
+  clearTimeout(pingTimer);
+  pingTimer = setTimeout(() => {
+    if (hostPort !== port) return;
+    port.postMessage({ op: "host.ping" });
+    schedulePing(port);
+  }, PING_INTERVAL_MS);
+}
 // True once the host has answered, or an agent has sent a request. A port exists before that, even
 // when the host is not installed, so the popup only says "connected" after this.
 let hostReady = false;
@@ -109,11 +148,13 @@ function connectHost() {
     console.warn("Agent Computer Use host disconnected:", chrome.runtime.lastError?.message);
     hostPort = null;
     hostReady = false;
+    clearTimeout(pingTimer);
     liveAgents.clear();
     for (const tabId of tabOwners.keys()) releaseTab(tabId);
     setTimeout(connectHost, RECONNECT_DELAY_MS);
   });
   port.postMessage({ op: "host.ping" });
+  schedulePing(port);
 }
 
 function postToHost(message) {
@@ -128,7 +169,10 @@ function notifyOwner(tabId, event, params = {}) {
 async function handleHostMessage(port, message) {
   if (hostPort === port) hostReady = true;
   // Only the host itself sends a pong. A message from an agent has an agent id.
-  if (message.op === "host.pong" && message.agent === undefined) return;
+  if (message.op === "host.pong" && message.agent === undefined) {
+    await reloadIfOutOfDate(message.buildId);
+    return;
+  }
   if (message.op === "agent.disconnected") {
     liveAgents.delete(message.agent);
     releaseAgent(message.agent);

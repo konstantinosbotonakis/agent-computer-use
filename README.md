@@ -34,7 +34,9 @@ Then:
 
 The extension cannot work on its own. Chrome only lets an extension talk to programs on your computer through a native messaging host, so the `install` step is always needed. A Chrome Web Store install has a different extension ID; register it with `npx @csltd/agent-computer-use install --extension-id <id>`.
 
-After upgrading the package, run `install` again and reload the extension. `doctor` reports when the two versions differ.
+After upgrading the package, run `install` again. `doctor` reports when the extension and the package versions differ.
+
+An extension loaded from `~/.agent-computer-use/extension` reloads itself, in every profile, within a minute of an `install` that changes its files or the host's. `install` writes a build id (a short hash of those files) next to both, and the extension compares its own with the host's every minute. It reloads once for each new build, so a mismatch that stays cannot make it reload again and again. Profiles that were loaded before a version with this feature are reloaded by hand once, at `chrome://extensions`. An extension that comes from the Chrome Web Store updates through the store, and one loaded from a checkout has no build id and is never reloaded for you.
 
 ## Add it to your agent
 
