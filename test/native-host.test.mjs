@@ -154,6 +154,30 @@ test("a host's socket can be connected to the moment its file appears, and no te
   assert.deepEqual(fs.readdirSync(path.join(stateDir, "hosts")), [], "neither the socket nor its temporary name is left");
 });
 
+test("the host answers the extension's ping itself, and does not pass it to agents", async (t) => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "acu-"));
+  const host = startHost(stateDir);
+  t.after(() => {
+    host.kill();
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  });
+  const toExtension = { items: [], waiters: [] };
+  host.stdout.on("data", createMessageReader((message) => pushValue(toExtension, message)));
+  const socketPath = path.join(stateDir, "hosts", `${host.pid}.sock`);
+  await waitForFile(socketPath);
+  const agent = net.createConnection(socketPath);
+  const received = [];
+  agent.setEncoding("utf8");
+  agent.on("data", (chunk) => received.push(chunk));
+  await new Promise((resolve) => agent.once("connect", resolve));
+
+  host.stdin.write(encodeMessage({ op: "host.ping" }));
+  assert.deepEqual(await nextValue(toExtension), { op: "host.pong" });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(received, [], "the agent heard nothing");
+  agent.destroy();
+});
+
 test("the broker is a socket in the state folder, or on Windows a named pipe per user and folder", () => {
   assert.equal(brokerSocketPath("/home/me/.agent-computer-use", "linux"), path.join("/home/me/.agent-computer-use", "broker.sock"));
   const pipe = brokerSocketPath(String.raw`C:\Users\me\.agent-computer-use`, "win32");

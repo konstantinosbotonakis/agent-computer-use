@@ -7,7 +7,9 @@ async function render() {
   const status = await chrome.runtime.sendMessage({ type: "status" });
   hostLine.textContent = status.hostConnected
     ? "Connected to the local agent bridge."
-    : "Not connected to the local agent bridge. Run: npx @csltd/agent-computer-use install";
+    : status.hostConnecting
+      ? "Waiting for the local agent bridge. If this stays, run: npx @csltd/agent-computer-use install, then reload the extension."
+      : "Not connected to the local agent bridge. Run: npx @csltd/agent-computer-use install";
   hostLine.className = status.hostConnected ? "" : "status-off";
 
   summaryLine.textContent = status.controlledTabs.length

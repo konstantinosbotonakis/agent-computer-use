@@ -261,7 +261,7 @@ test("after the host restarts, a late answer for the old host is dropped", async
   extension.listeners["host.disconnect"]();
   extension.release("create");
   await nextTurn();
-  assert.equal(extension.hostMessages.length, 0, "nothing was sent for the old host's agent");
+  assert.deepEqual(extension.hostMessages.filter((message) => message.op !== "host.ping"), [], "nothing was sent for the old host's agent");
   assert.deepEqual((await extension.popupStatus()).controlledTabs, []);
   assert.ok(opening);
 });
@@ -272,4 +272,33 @@ test("only the listed operations can be asked for, not what every object has", a
     assert.equal((await extension.send(op)).error, `Unknown operation "${op}".`, JSON.stringify(op));
   }
   assert.equal((await extension.send("tabs.list")).error, undefined);
+});
+
+test("the popup says connected only after the host has answered", async () => {
+  const extension = loadExtension({ windows: [normalWindow(1)] });
+  assert.deepEqual(extension.hostMessages, [{ op: "host.ping" }], "the extension asks the host if it is there");
+  assert.deepEqual(await extension.popupStatus(), { hostConnected: false, hostConnecting: true, controlledTabs: [], attachedTabs: [] });
+
+  extension.listeners["host.message"]({ op: "host.pong" });
+  assert.deepEqual(await extension.popupStatus(), { hostConnected: true, hostConnecting: false, controlledTabs: [], attachedTabs: [] });
+
+  extension.listeners["host.disconnect"]();
+  assert.deepEqual(await extension.popupStatus(), { hostConnected: false, hostConnecting: false, controlledTabs: [], attachedTabs: [] });
+});
+
+test("a request from an agent also shows the host is there, for a host that does not answer pings", async () => {
+  const extension = loadExtension({ windows: [normalWindow(1)] });
+  assert.equal((await extension.popupStatus()).hostConnected, false);
+  await extension.send("ping");
+  assert.equal((await extension.popupStatus()).hostConnected, true);
+});
+
+test("a pong that carries an agent's id is not the host's, and does not reload the extension", async () => {
+  const extension = loadExtension({ windows: [normalWindow(1)], ownBuildId: "build-one" });
+  const forged = await extension.send("host.pong", { buildId: "build-two" });
+  assert.match(forged.error, /Unknown operation "host.pong"/);
+  extension.listeners["host.message"]({ agent: 1, op: "host.pong", buildId: "build-two" });
+  await nextTurn();
+  assert.equal(extension.calls.filter(([name]) => name === "runtime.reload").length, 0);
+  assert.equal(extension.state.storage?.reloadedForBuild, undefined);
 });

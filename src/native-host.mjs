@@ -8,6 +8,9 @@
 // Agent to extension: { id, op, params } gains an "agent" field naming the socket it came from.
 // Extension to agent: responses { agent, id, result | error } and events { agent, event, params }
 // go back to that socket without the "agent" field.
+//
+// The extension can also send { op: "host.ping" }, which the host answers itself with
+// { op: "host.pong" }, so the extension's popup can say whether the host is there.
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
@@ -28,7 +31,15 @@ function sendToAgent(agentId, message) {
 
 process.stdin.on(
   "data",
-  createMessageReader(({ agent, ...message }) => sendToAgent(agent, message)),
+  createMessageReader((message) => {
+    // The extension asks whether the host is there, so its popup can say it is connected.
+    if (message.op === "host.ping") {
+      sendToExtension({ op: "host.pong" });
+      return;
+    }
+    const { agent, ...rest } = message;
+    sendToAgent(agent, rest);
+  }),
 );
 // Chrome closes stdin when the extension disconnects or Chrome quits.
 process.stdin.on("end", () => process.exit(0));

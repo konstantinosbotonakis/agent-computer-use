@@ -14,6 +14,9 @@ const RECONNECT_DELAY_MS = 10 * 1000;
 const IDLE_DETACH_MS = 2 * 60 * 1000;
 
 let hostPort = null;
+// True once the host has answered, or an agent has sent a request. A port exists before that, even
+// when the host is not installed, so the popup only says "connected" after this.
+let hostReady = false;
 // When the user last focused a normal window of this profile, in ms since 1970. Agents that find
 // several profiles use the one with the newest time.
 let lastFocusedAt = 0;
@@ -27,15 +30,18 @@ function connectHost() {
   if (hostPort) return;
   const port = chrome.runtime.connectNative(NATIVE_HOST);
   hostPort = port;
+  hostReady = false;
   liveAgents.clear();
   port.onMessage.addListener((message) => handleHostMessage(port, message));
   port.onDisconnect.addListener(() => {
     console.warn("Agent Computer Use host disconnected:", chrome.runtime.lastError?.message);
     hostPort = null;
+    hostReady = false;
     liveAgents.clear();
     for (const tabId of tabOwners.keys()) releaseTab(tabId);
     setTimeout(connectHost, RECONNECT_DELAY_MS);
   });
+  port.postMessage({ op: "host.ping" });
 }
 
 function postToHost(message) {
@@ -48,6 +54,9 @@ function notifyOwner(tabId, event, params = {}) {
 }
 
 async function handleHostMessage(port, message) {
+  if (hostPort === port) hostReady = true;
+  // Only the host itself sends a pong. A message from an agent has an agent id.
+  if (message.op === "host.pong" && message.agent === undefined) return;
   if (message.op === "agent.disconnected") {
     liveAgents.delete(message.agent);
     releaseAgent(message.agent);
@@ -290,7 +299,8 @@ chrome.windows.onFocusChanged.addListener(async (windowId) => {
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === "status") {
     sendResponse({
-      hostConnected: hostPort !== null,
+      hostConnected: hostReady,
+      hostConnecting: hostPort !== null && !hostReady,
       controlledTabs: [...tabOwners.keys()],
       attachedTabs: [...detachTimers.keys()],
     });
