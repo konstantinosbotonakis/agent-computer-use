@@ -13,6 +13,45 @@ const RECONNECT_DELAY_MS = 10 * 1000;
 // the worker detaches from a tab once its agent has been quiet for this long.
 const IDLE_DETACH_MS = 2 * 60 * 1000;
 
+// The DevTools commands the tools need, and no others, so an agent cannot read cookies, change
+// downloads, add scripts to every page and so on through this extension. src/browser.mjs sends
+// exactly these, and test/extension.test.mjs checks that the two lists agree.
+const ALLOWED_CDP_METHODS = new Set([
+  "Page.enable",
+  "Runtime.enable",
+  "Log.enable",
+  "Network.enable",
+  "Emulation.setFocusEmulationEnabled",
+  "Page.getFrameTree",
+  "Page.createIsolatedWorld",
+  "Runtime.evaluate",
+  "Page.navigate",
+  "Page.reload",
+  "Page.getNavigationHistory",
+  "Page.navigateToHistoryEntry",
+  "Page.getLayoutMetrics",
+  "Page.captureScreenshot",
+  "Page.handleJavaScriptDialog",
+  "Input.dispatchMouseEvent",
+  "Input.dispatchKeyEvent",
+  "Input.insertText",
+]);
+// Parameters of the allowed commands that give an agent more than the tools need: running a script
+// on every load of a page, and giving a script world access to every origin. (The second name is
+// spelled the way the DevTools protocol spells it, with its typo, and the right way too.)
+const FORBIDDEN_PARAMETERS = {
+  "Page.reload": ["scriptToEvaluateOnLoad"],
+  "Page.createIsolatedWorld": ["grantUniveralAccess", "grantUniversalAccess"],
+};
+// The addresses an agent can open, and navigate to: web pages, and data: pages, which have no access
+// to extension APIs, and exactly about:blank. Everything else is refused, including local files, the
+// browser's own pages, this and other extensions' pages (chrome-extension:), javascript:, and any
+// address that cannot be read as a whole one. A relative address such as popup.html would be read
+// by Chrome as a page of this extension, so failing to read an address must refuse it.
+const OPENABLE_PROTOCOLS = new Set(["http:", "https:", "data:"]);
+// The addresses of tabs an agent may control: those, and the page Chrome shows for a failed load.
+const CONTROLLABLE_PROTOCOLS = new Set([...OPENABLE_PROTOCOLS, "chrome-error:"]);
+
 let hostPort = null;
 // True once the host has answered, or an agent has sent a request. A port exists before that, even
 // when the host is not installed, so the popup only says "connected" after this.
@@ -75,6 +114,42 @@ async function handleHostMessage(port, message) {
     if (hostPort === port) postToHost({ agent: message.agent, id: message.id, result: result ?? {} });
   } catch (error) {
     if (hostPort === port) postToHost({ agent: message.agent, id: message.id, error: error.message });
+  }
+}
+
+function protocolOf(address) {
+  try {
+    return new URL(address).protocol;
+  } catch {
+    return null;
+  }
+}
+
+// Returns the address in its canonical form, which is what Chrome is given, so that Chrome and this
+// check cannot read it differently (stray spaces, capitals, odd escapes).
+function requireOpenable(address) {
+  if (address === "about:blank") return address;
+  const protocol = protocolOf(address);
+  if (protocol === null) {
+    throw new Error(`"${address}" is not a whole address. Agents can only open addresses that start with http:// or https://.`);
+  }
+  if (!OPENABLE_PROTOCOLS.has(protocol)) {
+    throw new Error(`Agents can only open http:, https: and data: addresses, and about:blank, not ${protocol} addresses.`);
+  }
+  return new URL(address).href;
+}
+
+// A tab with no address yet is one that is still opening, so it is not held back.
+function isControllableAddress(address) {
+  return !address || address === "about:blank" || CONTROLLABLE_PROTOCOLS.has(protocolOf(address));
+}
+
+// Both where the tab is and where it is going count.
+function requireControllable(tab) {
+  for (const address of [tab.url ?? "", tab.pendingUrl ?? ""]) {
+    if (!isControllableAddress(address)) {
+      throw new Error(`Tab ${tab.id} shows a page that agents may not control (${protocolOf(address) ?? "an unreadable address"}). Agents can control web pages, and only those.`);
+    }
   }
 }
 
@@ -152,7 +227,7 @@ async function createBackgroundTab(url) {
 }
 
 async function openTab(agent, { url, group, color, defaultColor }, isLive) {
-  const tab = await createBackgroundTab(url || "about:blank");
+  const tab = await createBackgroundTab(requireOpenable(url || "about:blank"));
   // The agent can be gone by now, and nobody would ever close the tab.
   const discard = async (reason) => {
     releaseTab(tab.id);
@@ -171,7 +246,8 @@ async function openTab(agent, { url, group, color, defaultColor }, isLive) {
 }
 
 async function claimTab(agent, { tabId }, isLive) {
-  await chrome.tabs.get(tabId);
+  const tab = await chrome.tabs.get(tabId);
+  requireControllable(tab);
   if (!isLive()) throw new Error("The agent disconnected before it could claim the tab.");
   const owner = tabOwners.get(tabId);
   if (owner !== undefined && owner !== agent) throw new Error(`Tab ${tabId} is controlled by another agent.`);
@@ -204,8 +280,11 @@ async function attachTab(agent, { tabId }) {
 async function ensureAttached(tabId) {
   if (detachTimers.has(tabId)) return false;
   if (!pendingAttaches.has(tabId)) {
-    const attach = chrome.debugger
-      .attach({ tabId }, DEBUGGER_PROTOCOL_VERSION)
+    // Not an extension's page, not the browser's own: the debugger would let an agent into those.
+    const attach = chrome.tabs
+      .get(tabId)
+      .then(requireControllable)
+      .then(() => chrome.debugger.attach({ tabId }, DEBUGGER_PROTOCOL_VERSION))
       .then(() => {
         // The agent can let go of the tab while the attach is under way. Do not keep the debugger
         // (and Chrome's debugging bar) on a tab nobody uses.
@@ -238,11 +317,26 @@ function detachTab(tabId) {
 }
 
 async function sendCommand(agent, { tabId, method, params }) {
+  if (!ALLOWED_CDP_METHODS.has(method)) {
+    throw new Error(`The DevTools command ${method} is not allowed. Agent Computer Use only sends the commands its tools need.`);
+  }
+  for (const name of FORBIDDEN_PARAMETERS[method] ?? []) {
+    if (params && Object.hasOwn(params, name)) throw new Error(`The DevTools parameter ${name} of ${method} is not allowed.`);
+  }
+  const sent = method === "Page.navigate" ? { ...params, url: requireOpenable(params?.url ?? "") } : (params ?? {});
   requireOwnedTab(agent, tabId);
   await ensureAttached(tabId);
   requireOwnedTab(agent, tabId);
+  // Where the tab is now, in case a script moved it and Chrome's event has not arrived yet.
+  requireControllable(await chrome.tabs.get(tabId));
+  if (method === "Page.navigateToHistoryEntry") {
+    // An entry the tab visited before it was opened to the agent could be a page the agent may not use.
+    const { entries = [] } = await chrome.debugger.sendCommand({ tabId }, "Page.getNavigationHistory");
+    const entry = entries.find((candidate) => candidate.id === params?.entryId);
+    if (!entry || !isControllableAddress(entry.url)) throw new Error("That history entry is not a page that agents may go to.");
+  }
   scheduleIdleDetach(tabId);
-  return chrome.debugger.sendCommand({ tabId }, method, params ?? {});
+  return chrome.debugger.sendCommand({ tabId }, method, sent);
 }
 
 function releaseTab(tabId) {
@@ -293,6 +387,13 @@ const operations = {
 };
 
 chrome.debugger.onEvent.addListener((source, method, params) => {
+  // A tab that ends up on a page agents may not control (a script set the address, say) is let go
+  // of, whatever sent it there.
+  if (method === "Page.frameNavigated" && !params?.frame?.parentId && !isControllableAddress(params?.frame?.url)) {
+    notifyOwner(source.tabId, "tab.released", { reason: "blocked_address" });
+    releaseTab(source.tabId);
+    return;
+  }
   notifyOwner(source.tabId, "cdp.event", { method, params });
 });
 

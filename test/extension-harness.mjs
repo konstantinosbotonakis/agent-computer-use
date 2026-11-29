@@ -138,7 +138,7 @@ export function loadExtension({ windows = [], email = "me@example.com", identity
     },
   };
   const navigator = { userAgent, userAgentData: brands ? { brands: brands.map((brand) => ({ brand })) } : undefined, brave };
-  vm.runInNewContext(fs.readFileSync(BACKGROUND, "utf8"), { chrome, navigator, console, setTimeout: unrefTimeout, clearTimeout, Date }, { filename: BACKGROUND });
+  vm.runInNewContext(fs.readFileSync(BACKGROUND, "utf8"), { chrome, navigator, console, setTimeout: unrefTimeout, clearTimeout, Date, URL }, { filename: BACKGROUND });
 
   let nextId = 1;
   return {

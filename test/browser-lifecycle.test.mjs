@@ -159,3 +159,12 @@ test("a navigation that never finishes says so after the time allowed", async ()
   await browser.claimTab(5);
   assert.match(await browser.navigate(5, { url: "https://example.com/slow" }), /The page did not finish loading within 0\.3 seconds\./);
 });
+
+test("a tab released because it went to a page agents may not control says so", async () => {
+  const broker = createFakeBroker();
+  const browser = new Browser(broker);
+  await browser.claimTab(5);
+  broker.emit("tab.released", { tabId: 5, reason: "blocked_address" });
+  await assert.rejects(browser.snapshot(5), /Tab 5 went to a page that agents may not control.*released.*Open a new tab/);
+  assert.equal(broker.operations("tabs.attach").length, 1, "it did not try to attach again");
+});

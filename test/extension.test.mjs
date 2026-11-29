@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { loadExtension, MANIFEST } from "./extension-harness.mjs";
 
 const normalWindow = (id, extra = {}) => ({ id, type: "normal", focused: true, ...extra });
@@ -66,7 +68,7 @@ test("tabs.open uses the last focused normal window, in the background", async (
   const extension = loadExtension({ windows: [normalWindow(1), normalWindow(2)] });
   const { result } = await extension.send("tabs.open", { url: "https://example.com" });
   assert.ok(result.tabId);
-  assert.deepEqual(extension.calls.find(([name]) => name === "tabs.create")[1], { windowId: 2, url: "https://example.com", active: false });
+  assert.deepEqual(extension.calls.find(([name]) => name === "tabs.create")[1], { windowId: 2, url: "https://example.com/", active: false });
   assert.deepEqual(extension.calls.find(([name]) => name === "windows.getLastFocused")[1], { windowTypes: ["normal"] });
   assert.equal(
     extension.calls.some(([name]) => name === "windows.create"),
@@ -78,14 +80,14 @@ test("tabs.open makes an unfocused window when there is no normal window", async
   const extension = loadExtension({ windows: [{ id: 5, type: "popup" }] });
   const { result, error } = await extension.send("tabs.open", { url: "https://example.com", group: "🔎 Research", defaultColor: "green" });
   assert.equal(error, undefined);
-  assert.deepEqual(extension.calls.find(([name]) => name === "windows.create")[1], { url: "https://example.com", focused: false });
+  assert.deepEqual(extension.calls.find(([name]) => name === "windows.create")[1], { url: "https://example.com/", focused: false });
   assert.equal(
     extension.calls.some(([name]) => name === "tabs.create"),
     false,
     "the window's own first tab is used, so there is no extra blank tab",
   );
   const tab = extension.state.tabs.find((candidate) => candidate.id === result.tabId);
-  assert.equal(tab.url, "https://example.com");
+  assert.equal(tab.url, "https://example.com/");
   assert.deepEqual(extension.state.groups.map(({ title, color, windowId }) => [title, color, windowId]), [["🔎 Research", "green", tab.windowId]]);
 });
 
@@ -359,4 +361,212 @@ test("two agents starting the same task together share one group", async () => {
   ]);
   assert.equal(extension.state.groups.length, 1);
   assert.equal(new Set(joinedGroups(extension)).size, 1, "all three tabs are in that one group");
+});
+
+const BROWSER_SOURCE = fs.readFileSync(fileURLToPath(new URL("../src/browser.mjs", import.meta.url)), "utf8");
+const BACKGROUND_SOURCE = fs.readFileSync(fileURLToPath(new URL("../extension/background.js", import.meta.url)), "utf8");
+
+// Every DevTools command that src/browser.mjs sends.
+const methodsBrowserSends = () => [...new Set([...BROWSER_SOURCE.matchAll(/\bcdp\(\s*tabId,\s*"([A-Za-z.]+)"/g)].map((match) => match[1]))];
+
+test("the extension allows exactly the DevTools commands that Browser sends", async () => {
+  const sent = methodsBrowserSends();
+  assert.ok(sent.length >= 15, "the scan found the calls");
+  const listed = BACKGROUND_SOURCE.match(/ALLOWED_CDP_METHODS = new Set\(\[([^\]]*)\]\)/)[1].match(/"[A-Za-z.]+"/g).map((name) => name.slice(1, -1));
+  assert.deepEqual([...listed].sort(), [...sent].sort());
+
+  const extension = loadExtension({ windows: [normalWindow(1)] });
+  const tabId = await attachedTab(extension);
+  extension.state.cdpResults["Page.getNavigationHistory"] = { entries: [{ id: 1, url: "https://example.com/" }] };
+  const paramsFor = { "Page.navigate": { url: "https://example.com" }, "Page.navigateToHistoryEntry": { entryId: 1 } };
+  for (const method of sent) {
+    const { error } = await extension.send("cdp.send", { tabId, method, params: paramsFor[method] ?? {} });
+    assert.equal(error, undefined, method);
+  }
+});
+
+test("other DevTools commands are refused with a clear error and never reach Chrome", async () => {
+  const extension = loadExtension({ windows: [normalWindow(1)] });
+  const tabId = await attachedTab(extension);
+  const before = extension.calls.filter(([name]) => name === "debugger.sendCommand").length;
+  for (const method of ["Network.getAllCookies", "Storage.getCookies", "Page.addScriptToEvaluateOnNewDocument", "Page.setDownloadBehavior", "Fetch.enable", "DOM.getDocument", "Target.createTarget", "Browser.close", "Runtime.evaluate ", "page.enable"]) {
+    const { error } = await extension.send("cdp.send", { tabId, method, params: {} });
+    assert.ok(error?.startsWith(`The DevTools command ${method} is not allowed`), `${JSON.stringify(method)}: ${error}`);
+  }
+  assert.equal(extension.calls.filter(([name]) => name === "debugger.sendCommand").length, before);
+});
+
+const EXTENSION_ID = "abcdefghijklmnopabcdefghijklmnop";
+// Addresses that must never reach Chrome from an agent. Several are not whole addresses, which
+// Chrome would read as pages of this extension, so an address that cannot be read is refused.
+const REFUSED_ADDRESSES = [
+  "file:///etc/passwd", "FILE:///etc/passwd", "  file:///etc/passwd", "\tfile:///etc/passwd",
+  "chrome://settings", "Chrome://version", "chrome://settings/passwords",
+  `chrome-extension://${EXTENSION_ID}/popup.html`, `chrome-extension://${EXTENSION_ID}:99999/popup.html`,
+  "devtools://devtools/bundled/inspector.html", "view-source:https://example.com", "chrome-untrusted://terminal",
+  "javascript:alert(1)", "blob:https://example.com/1", "ftp://example.com/", "filesystem:https://example.com/temporary/x", "about:srcdoc", "about:blank#x",
+  "popup.html", "/popup.html", "./popup.html", "../popup.html", "//popup.html", "not a url", "", " ", "http://", ":", "https:\\\\",
+];
+const OPENABLE_ADDRESSES = ["https://example.com/file:///x", "http://localhost:3000/", "HTTP://EXAMPLE.COM", "about:blank", "data:text/html,hi", "https://example.com/popup.html"];
+
+test("Page.navigate refuses every address except web pages, data: pages and about:blank", async () => {
+  const extension = loadExtension({ windows: [normalWindow(1)] });
+  const tabId = await attachedTab(extension);
+  for (const url of REFUSED_ADDRESSES) {
+    const { error } = await extension.send("cdp.send", { tabId, method: "Page.navigate", params: { url } });
+    assert.match(error ?? "", /not a whole address|Agents can only open/, JSON.stringify(url));
+  }
+  assert.equal(extension.calls.some(([name, , method]) => name === "debugger.sendCommand" && method === "Page.navigate"), false);
+  for (const url of OPENABLE_ADDRESSES) {
+    assert.equal((await extension.send("cdp.send", { tabId, method: "Page.navigate", params: { url } })).error, undefined, url);
+  }
+  assert.match((await extension.send("cdp.send", { tabId, method: "Page.navigate", params: {} })).error, /not a whole address/, "no address at all");
+});
+
+test("tab_open refuses the same addresses, and opens nothing", async () => {
+  const extension = loadExtension({ windows: [normalWindow(1)] });
+  for (const url of REFUSED_ADDRESSES.filter((address) => address.trim() !== "")) {
+    assert.match((await extension.send("tabs.open", { url })).error ?? "", /not a whole address|Agents can only open/, JSON.stringify(url));
+  }
+  assert.equal(extension.calls.some(([name]) => name === "tabs.create" || name === "windows.create"), false);
+  for (const url of OPENABLE_ADDRESSES) assert.equal((await extension.send("tabs.open", { url })).error, undefined, url);
+  assert.equal((await extension.send("tabs.open", { url: "" })).error, undefined, "no address opens a blank tab");
+  assert.equal(extension.calls.filter(([name]) => name === "tabs.create").at(-1)[1].url, "about:blank");
+});
+
+test("no address is refused or allowed differently when the profile has no window to open the tab in", async () => {
+  const extension = loadExtension({ windows: [] });
+  assert.match((await extension.send("tabs.open", { url: "popup.html" })).error, /not a whole address/);
+  assert.equal(extension.calls.some(([name]) => name === "windows.create"), false, "no window was made for it either");
+});
+
+test("a tab that shows one of the extension's own pages cannot be claimed or attached to", async () => {
+  const extension = loadExtension({ windows: [normalWindow(1)] });
+  for (const [id, url] of [[60, `chrome-extension://${EXTENSION_ID}/popup.html`], [61, "chrome://settings"], [62, "file:///etc/hosts"], [63, "view-source:https://example.com"]]) {
+    extension.state.tabs.push({ id, windowId: 1, url });
+    assert.match((await extension.send("tabs.claim", { tabId: id })).error, /agents may not control/, url);
+  }
+  assert.equal(extension.calls.some(([name]) => name === "debugger.attach"), false);
+
+  // A tab that was an ordinary page when it was claimed, and has since gone somewhere else.
+  const tabId = await attachedTab(extension);
+  await extension.send("tabs.attach", { tabId });
+  extension.fire.detach(tabId, "target_closed");
+  extension.state.tabs.find((tab) => tab.id === tabId).url = `chrome-extension://${EXTENSION_ID}/popup.html`;
+  const attach = await extension.send("tabs.attach", { tabId });
+  assert.match(attach.error, /agents may not control/);
+  assert.equal(attachCalls(extension), 1, "the debugger did not attach to it again");
+});
+
+test("tabs that are ordinary pages, blank, still opening, or showing a failed load can be controlled", async () => {
+  const extension = loadExtension({ windows: [normalWindow(1)] });
+  for (const [id, url, pendingUrl] of [[70, "https://example.com/"], [71, "about:blank"], [72, ""], [73, "", "https://example.com/"], [74, "chrome-error://chromewebdata/"], [75, "data:text/html,hi"]]) {
+    extension.state.tabs.push({ id, windowId: 1, url, pendingUrl });
+    assert.equal((await extension.send("tabs.claim", { tabId: id })).error, undefined, url || pendingUrl || "(no address)");
+  }
+  extension.state.tabs.push({ id: 76, windowId: 1, url: "", pendingUrl: `chrome-extension://${EXTENSION_ID}/popup.html` });
+  assert.match((await extension.send("tabs.claim", { tabId: 76 })).error, /agents may not control/, "a page that is still loading counts by where it is going");
+});
+
+test("a tab that navigates to a page agents may not control is released, and the debugger let go of", async () => {
+  const extension = loadExtension({ windows: [normalWindow(1)] });
+  const tabId = await attachedTab(extension);
+  const navigated = (url, extra = {}) => extension.fire.event(tabId, "Page.frameNavigated", { frame: { id: "main", loaderId: "L", url, ...extra } });
+
+  navigated("https://example.com/next");
+  navigated("chrome-error://chromewebdata/"); // a failed load is shown, and the agent can see why
+  navigated(`chrome-extension://${EXTENSION_ID}/popup.html`, { parentId: "main" }); // an iframe is not the tab
+  assert.deepEqual(extension.hostMessages.filter((message) => message.event === "tab.released"), []);
+  assert.equal(detachCalls(extension), 0);
+
+  const before = extension.hostMessages.length;
+  navigated(`chrome-extension://${EXTENSION_ID}/popup.html`);
+  assert.deepEqual(extension.hostMessages.slice(before).map((message) => message.event), ["tab.released"], "the event itself is not passed on, only the release");
+  assert.deepEqual(extension.hostMessages.find((message) => message.event === "tab.released"), { agent: 1, event: "tab.released", params: { reason: "blocked_address", tabId } });
+  assert.equal(detachCalls(extension), 1);
+  assert.match((await extension.send("cdp.send", { tabId, method: "Runtime.evaluate", params: {} })).error, /not controlled by this agent/);
+});
+
+test("every browser page and file the tab might be taken to releases it", async () => {
+  for (const url of ["chrome://settings", "file:///etc/passwd", "view-source:https://example.com", "devtools://devtools/x", "javascript:void(0)", "blob:https://example.com/1", "popup.html"]) {
+    const extension = loadExtension({ windows: [normalWindow(1)] });
+    const tabId = await attachedTab(extension);
+    extension.fire.event(tabId, "Page.frameNavigated", { frame: { id: "main", loaderId: "L", url } });
+    assert.equal(extension.hostMessages.some((message) => message.event === "tab.released"), true, url);
+  }
+});
+
+test("navigating by history is limited to entries agents may go to", async () => {
+  const extension = loadExtension({ windows: [normalWindow(1)] });
+  const tabId = await attachedTab(extension);
+  extension.state.cdpResults["Page.getNavigationHistory"] = {
+    currentIndex: 2,
+    entries: [
+      { id: 1, url: "https://example.com/" },
+      { id: 2, url: "chrome://settings/" },
+      { id: 3, url: `chrome-extension://${EXTENSION_ID}/popup.html` },
+      { id: 4, url: "https://example.com/other" },
+    ],
+  };
+  const go = (entryId) => extension.send("cdp.send", { tabId, method: "Page.navigateToHistoryEntry", params: { entryId } });
+  assert.match((await go(2)).error, /not a page that agents may go to/);
+  assert.match((await go(3)).error, /not a page that agents may go to/);
+  assert.match((await go(99)).error, /not a page that agents may go to/, "an entry that is not in the history");
+  assert.equal((await go(1)).error, undefined);
+  assert.equal((await go(4)).error, undefined);
+  const sent = extension.calls.filter(([name, , method]) => name === "debugger.sendCommand" && method === "Page.navigateToHistoryEntry");
+  assert.deepEqual(sent.map(([, , , params]) => params.entryId), [1, 4], "only the allowed entries reached Chrome");
+});
+
+const navigated = (extension) => extension.calls.filter(([name, , method]) => name === "debugger.sendCommand" && method === "Page.navigate");
+
+test("Chrome is given the canonical form of an address, the one the check read", async () => {
+  const extension = loadExtension({ windows: [normalWindow(1)] });
+  for (const [given, canonical] of [["HTTP://EXAMPLE.COM", "http://example.com/"], ["  https://example.com/a b ", "https://example.com/a%20b"], ["\thttps://Example.COM:443/x", "https://example.com/x"], ["https://example.com/‮", "https://example.com/%E2%80%AE"], ["about:blank", "about:blank"]]) {
+    await extension.send("tabs.open", { url: given });
+    assert.equal(extension.calls.filter(([name]) => name === "tabs.create").at(-1)[1].url, canonical, JSON.stringify(given));
+  }
+  const tabId = await attachedTab(extension);
+  await extension.send("cdp.send", { tabId, method: "Page.navigate", params: { url: " HTTPS://Example.com/Path ", referrer: "https://example.org/" } });
+  assert.deepEqual(navigated(extension).at(-1)[3], { url: "https://example.com/Path", referrer: "https://example.org/" }, "the other parameters go as they were");
+
+  const noWindow = loadExtension({ windows: [] });
+  await noWindow.send("tabs.open", { url: "HTTP://EXAMPLE.COM" });
+  assert.equal(noWindow.calls.find(([name]) => name === "windows.create")[1].url, "http://example.com/");
+});
+
+test("parameters that would give an agent a script on every load, or every origin, are refused", async () => {
+  const extension = loadExtension({ windows: [normalWindow(1)] });
+  const tabId = await attachedTab(extension);
+  const send = (method, params) => extension.send("cdp.send", { tabId, method, params });
+  assert.match((await send("Page.reload", { scriptToEvaluateOnLoad: "alert(1)" })).error, /parameter scriptToEvaluateOnLoad of Page\.reload is not allowed/);
+  assert.match((await send("Page.reload", { scriptToEvaluateOnLoad: "" })).error, /not allowed/, "even an empty one");
+  for (const name of ["grantUniveralAccess", "grantUniversalAccess"]) {
+    assert.match((await send("Page.createIsolatedWorld", { frameId: "F", worldName: "w", [name]: true })).error, new RegExp(`parameter ${name} of Page\\.createIsolatedWorld is not allowed`));
+    assert.match((await send("Page.createIsolatedWorld", { frameId: "F", worldName: "w", [name]: false })).error, /not allowed/);
+  }
+  assert.equal((await send("Page.reload", { ignoreCache: true })).error, undefined);
+  assert.equal((await send("Page.reload", undefined)).error, undefined);
+  assert.equal((await send("Page.createIsolatedWorld", { frameId: "F", worldName: "agent-computer-use" })).error, undefined);
+  const reloads = extension.calls.filter(([name, , method]) => name === "debugger.sendCommand" && ["Page.reload", "Page.createIsolatedWorld"].includes(method));
+  assert.equal(reloads.length, 3, "only the allowed forms reached Chrome");
+});
+
+test("a command is refused when the tab has moved to a page agents may not control, though no event said so yet", async () => {
+  const extension = loadExtension({ windows: [normalWindow(1)] });
+  const tabId = await attachedTab(extension);
+  const tab = extension.state.tabs.find((candidate) => candidate.id === tabId);
+  const sent = () => extension.calls.filter(([name]) => name === "debugger.sendCommand").length;
+  assert.equal((await extension.send("cdp.send", { tabId, method: "Runtime.evaluate", params: {} })).error, undefined);
+  const before = sent();
+
+  tab.url = `chrome-extension://${EXTENSION_ID}/popup.html`; // a script set the address, and Chrome's event is late
+  assert.match((await extension.send("cdp.send", { tabId, method: "Runtime.evaluate", params: {} })).error, /agents may not control/);
+  tab.url = "https://example.com/";
+  tab.pendingUrl = "chrome://settings"; // on its way there
+  assert.match((await extension.send("cdp.send", { tabId, method: "Runtime.evaluate", params: {} })).error, /agents may not control/);
+  assert.equal(sent(), before, "nothing reached Chrome");
+
+  tab.pendingUrl = "";
+  assert.equal((await extension.send("cdp.send", { tabId, method: "Runtime.evaluate", params: {} })).error, undefined);
 });

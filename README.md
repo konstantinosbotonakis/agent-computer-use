@@ -193,6 +193,7 @@ macOS grants Accessibility and Screen Recording to the app that starts the agent
 - `AGENT_COMPUTER_USE_ALLOW_EVALUATE=0` (or `false`) leaves out the `evaluate` tool, so agents cannot run their own JavaScript in the pages of sites you are signed in to, where it could read or change your accounts. `tab_open` and `navigate` then also refuse `javascript:` addresses.
 - Agents can move between the profiles that have the extension, with `profile_use`, so pointing an agent at one profile with `AGENT_COMPUTER_USE_PROFILE` only sets where it starts. Set `AGENT_COMPUTER_USE_ALLOW_PROFILE_SWITCH=0` (or `false`) to leave out `profile_use` and the `profile` option of `tab_open`, and the agent stays where you put it. `profiles_list` then shows only that profile, so the agent does not learn about the others.
 - Those settings change what one MCP server offers its agent. They do not stop another program running as your user from using the socket.
+- The extension forwards only the DevTools commands the tools use (a fixed list in `extension/background.js`), so an agent cannot read cookies, change download settings or add scripts to every page through it. Two options of allowed commands that would do the same (a script to run on every load of a page, and script access to every origin) are refused too. It only opens and navigates to `http:`, `https:` and `data:` addresses, and `about:blank`, and refuses everything else: local files, `chrome:` pages, pages of extensions (this one included), `javascript:` addresses, and addresses that are not whole, since Chrome would read `popup.html` as a page of this extension. It will not attach to a tab that shows such a page, `tab_claim` will not take one, and it lets go of a tab the moment it navigates to one. (`data:` pages are allowed because they cannot use extension features.) A page script that `evaluate` runs can still try to change the address itself. The tab is then released as soon as Chrome reports it, but turn `evaluate` off too if that matters to you.
 - Agents can read and change everything in the tabs they control, including signed-in sessions. Keep that in mind before you point an agent at an account.
 - On macOS, agents can read and operate every app the user can, through the permissions of the app that runs them.
 - The extension's popup lists the tabs agents control and has a button to release them all.
@@ -206,7 +207,7 @@ Nothing is sent to the developer or any server. The extension passes page conten
 ## Limitations
 
 - Snapshots cover the main page and same-origin iframes. Cross-origin iframes are listed but not expanded.
-- Chrome does not let extensions debug `chrome://` pages, the Chrome Web Store or other extensions' pages.
+- Chrome does not let extensions debug `chrome://` pages, the Chrome Web Store or other extensions' pages. Agent Computer Use also refuses `file:` pages and its own pages, and anything that is not an `http:`, `https:` or `data:` page or `about:blank`.
 - Chrome slows timers and animations in background tabs.
 - Mac apps built without accessibility support, such as some games and canvas-drawn apps, show few or no controls in `desktop_snapshot`.
 - Menu commands and shortcuts that act on the current selection only work in the front app. Call `desktop_focus` first.

@@ -60,7 +60,7 @@ export class Browser {
   #tabs = new Map(); // tab id -> TabState
   #loadTimeoutMs;
   #owned = new Set(); // ids of the tabs this agent opened or claimed and still controls
-  #stopped = new Set(); // ids of the tabs the user stopped the agent on, until it claims them again
+  #stopped = new Map(); // tab id -> why the agent lost the tab, until it claims the tab again
 
   constructor(broker, { loadTimeoutMs = LOAD_TIMEOUT_MS } = {}) {
     this.#broker = broker;
@@ -84,8 +84,13 @@ export class Browser {
       this.#tabs.delete(params.tabId);
       this.#owned.delete(params.tabId);
       // "canceled_by_user" means the user dismissed Chrome's debugging bar to stop the agent.
-      if (event === "tab.released" && params.reason === "canceled_by_user") this.#stopped.add(params.tabId);
-      else this.#stopped.delete(params.tabId);
+      if (event === "tab.released" && params.reason === "canceled_by_user") {
+        this.#stopped.set(params.tabId, `The user stopped agent control of tab ${params.tabId} by dismissing Chrome's debugging bar. Ask the user before continuing. If they agree, take the tab back with tab_claim.`);
+      } else if (event === "tab.released" && params.reason === "blocked_address") {
+        this.#stopped.set(params.tabId, `Tab ${params.tabId} went to a page that agents may not control (a browser page or an extension's page), so it was released. Open a new tab instead.`);
+      } else {
+        this.#stopped.delete(params.tabId);
+      }
       return;
     }
     const state = this.#tabs.get(params.tabId);
@@ -183,9 +188,7 @@ export class Browser {
 
   // Attaches the debugger if needed and turns on the event streams this class relies on.
   async #ready(tabId, { allowDialog = false } = {}) {
-    if (this.#stopped.has(tabId)) {
-      throw new Error(`The user stopped agent control of tab ${tabId} by dismissing Chrome's debugging bar. Ask the user before continuing. If they agree, take the tab back with tab_claim.`);
-    }
+    if (this.#stopped.has(tabId)) throw new Error(this.#stopped.get(tabId));
     const state = this.#state(tabId);
     const { fresh } = await this.#broker.request("tabs.attach", { tabId });
     if (fresh) {
