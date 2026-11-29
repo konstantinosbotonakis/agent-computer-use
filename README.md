@@ -80,18 +80,36 @@ flowchart LR
 
 - Chrome starts the native host when the extension loads. The host listens on a Unix socket that only your user account can open.
 - Each agent runs `agent-computer-use mcp`, which connects to that socket and exposes browser tools.
-- The extension opens agent tabs with `active: false`, puts them in a tab group named after the task, and forwards the agent's DevTools commands to those tabs through `chrome.debugger`.
+- The extension opens agent tabs with `active: false`, puts them in a coloured tab group named after the task, and forwards the agent's DevTools commands to those tabs through `chrome.debugger`.
 - Clicks and key presses go straight to the page as DevTools input events. Pages see real, trusted events, and your pointer stays where it is.
 - The extension detaches the debugger after two quiet minutes, so Chrome's "started debugging this browser" bar shows only while an agent is working. Dismissing that bar stops the agent on that tab.
 
 ![Agents read pages as an outline and act by reference](store/images/screenshot-2-page-outline.png)
+
+## Tab groups and colours
+
+Every tab an agent opens goes into a tab group named after its task, so you can see at a glance which tabs belong to an agent and which are yours. A group that already has that title in the window is reused. Otherwise a new one is made.
+
+- Each group title gets its own colour, worked out from the title, so the same task is always the same colour from one run to the next. Grey is not used, because it is what Chrome gives an uncoloured group.
+- `tab_open` takes an optional `color` (`grey`, `blue`, `red`, `yellow`, `green`, `pink`, `purple`, `cyan` or `orange`). It repaints the group if it already exists. Without it, an existing group keeps the colour it has.
+- `AGENT_COMPUTER_USE_GROUP` sets the title agents use when they do not give one. `AGENT_COMPUTER_USE_COLOR` sets the colour of every new group, in place of the one worked out from the title.
+
+## Settings
+
+Set these in the `env` of the agent's MCP server entry. They are all optional.
+
+| Variable | What it does |
+|---|---|
+| `AGENT_COMPUTER_USE_GROUP` | The tab group title for tabs opened without a `group`. Defaults to `🤖 Agent task`. |
+| `AGENT_COMPUTER_USE_COLOR` | The colour of every new tab group, one of the colours above. Without it, the colour comes from the group title. |
+| `AGENT_COMPUTER_USE_HOME` | Where the host, extension, sockets and desktop helper live. Defaults to `~/.agent-computer-use`. |
 
 ## Tools
 
 | Tool | What it does |
 |---|---|
 | `tabs_list` | Lists every open tab with its id, title, URL and group, and whether you control it |
-| `tab_open` | Opens a URL in a new background tab inside a named tab group |
+| `tab_open` | Opens a URL in a new background tab inside a named, coloured tab group |
 | `tab_claim` | Takes control of a tab you already have open, for when you ask an agent to work in it |
 | `tab_close` | Closes a tab the agent controls |
 | `navigate` | Loads a URL, or goes back, forward or reloads, and waits for the page |

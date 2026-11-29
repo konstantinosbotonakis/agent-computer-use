@@ -3,7 +3,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { BrokerClient } from "./broker-client.mjs";
-import { Browser } from "./browser.mjs";
+import { Browser, defaultGroupColor, GROUP_COLORS } from "./browser.mjs";
 import { Desktop } from "./desktop.mjs";
 
 const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
@@ -44,12 +44,19 @@ export async function startMcpServer() {
 
   tool(
     "tab_open",
-    "Open a URL in a new background tab of the user's Chrome, inside a tab group named for your task. The user's focus, pointer and current tab are not touched. Use the same group title for every tab of one task. Returns the tab id that every other tool takes.",
+    "Open a URL in a new background tab of the user's Chrome, inside a tab group named for your task. The user's focus, pointer and current tab are not touched. Use the same group title for every tab of one task. The group gets a colour that stays the same for that title, so the user can tell tasks apart. Returns the tab id that every other tool takes.",
     {
       url: z.string().describe("Address to open, for example https://example.com."),
       group: z.string().optional().describe(`Short emoji-prefixed task name for the tab group, for example "🔎 Check pricing page". Defaults to "${DEFAULT_GROUP}".`),
+      color: z
+        .enum(GROUP_COLORS)
+        .optional()
+        .describe("Colour for the tab group. Leave it out to get the colour chosen for this group title, and to keep the colour of a group that already exists."),
     },
-    ({ url, group }) => browser.openTab({ url, group: group ?? DEFAULT_GROUP }),
+    ({ url, group, color }) => {
+      const title = group ?? DEFAULT_GROUP;
+      return browser.openTab({ url, group: title, color, defaultColor: defaultGroupColor(title) });
+    },
   );
 
   tool(

@@ -76,21 +76,33 @@ async function listTabs(agent) {
   };
 }
 
-async function addToGroup(tab, title, color) {
+// A group that already has this title in the window is reused and keeps its colour, unless the
+// agent passed one. A new group gets color, or defaultColor when the agent did not choose.
+async function addToGroup(tab, title, color, defaultColor) {
   const [existingGroup] = await chrome.tabGroups.query({ windowId: tab.windowId, title });
   if (existingGroup) {
     await chrome.tabs.group({ groupId: existingGroup.id, tabIds: tab.id });
+    if (color) await chrome.tabGroups.update(existingGroup.id, { color });
     return;
   }
   const groupId = await chrome.tabs.group({ tabIds: tab.id, createProperties: { windowId: tab.windowId } });
-  await chrome.tabGroups.update(groupId, color ? { title, color } : { title });
+  const groupColor = color ?? defaultColor;
+  await chrome.tabGroups.update(groupId, groupColor ? { title, color: groupColor } : { title });
 }
 
-async function openTab(agent, { url, group, color }) {
-  const window = await chrome.windows.getLastFocused({ windowTypes: ["normal"] });
-  const tab = await chrome.tabs.create({ windowId: window.id, url: url || "about:blank", active: false });
+// Opens the tab in the window the user used last. When this profile has no normal window open,
+// it makes one without taking focus, with the new tab as its only tab.
+async function createBackgroundTab(url) {
+  const window = await chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => null);
+  if (window?.type === "normal") return chrome.tabs.create({ windowId: window.id, url, active: false });
+  const created = await chrome.windows.create({ url, focused: false });
+  return (created.tabs ?? (await chrome.tabs.query({ windowId: created.id })))[0];
+}
+
+async function openTab(agent, { url, group, color, defaultColor }) {
+  const tab = await createBackgroundTab(url || "about:blank");
   tabOwners.set(tab.id, agent);
-  if (group) await addToGroup(tab, group, color);
+  if (group) await addToGroup(tab, group, color, defaultColor);
   return { tabId: tab.id };
 }
 
