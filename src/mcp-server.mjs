@@ -205,7 +205,7 @@ export async function startMcpServer() {
 function registerDesktopTools(tool) {
   const desktop = new Desktop();
   const app = z.string().describe('App name, bundle id or process id, for example "Finder", "com.apple.TextEdit" or "4123".');
-  const desktopRef = z.string().describe('Element reference from the latest desktop_snapshot, for example "w0.3.1" or "m.2.0".');
+  const desktopRef = z.string().describe('Element reference from the latest desktop_snapshot, copied whole from after "ref=", for example "w0.3.1~a1b2c3" or "m.2.0~d4e5f6". The part after ~ lets the helper notice that the element changed.');
 
   tool(
     "desktop_status",
