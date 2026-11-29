@@ -31,23 +31,6 @@ async function waitForFile(file) {
   throw new Error(`${file} did not appear`);
 }
 
-// A named pipe cannot be checked for without connecting to it, so keep trying to connect.
-async function connectWhenListening(socketPath) {
-  for (let attempt = 0; ; attempt++) {
-    const socket = net.createConnection(socketPath);
-    try {
-      await new Promise((resolve, reject) => {
-        socket.once("connect", resolve);
-        socket.once("error", reject);
-      });
-      return socket;
-    } catch (error) {
-      if (attempt >= 100) throw error;
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
-  }
-}
-
 test("the host routes messages between agents and the extension", async (t) => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "acu-"));
   const host = spawn(process.execPath, [HOST_SCRIPT], { env: { ...process.env, AGENT_COMPUTER_USE_HOME: stateDir } });
@@ -60,16 +43,16 @@ test("the host routes messages between agents and the extension", async (t) => {
   const toExtension = { items: [], waiters: [] };
   host.stdout.on("data", createMessageReader((message) => pushValue(toExtension, message)));
 
-  const socketPath = brokerSocketPath(stateDir);
-  if (process.platform !== "win32") {
-    await waitForFile(socketPath);
-    assert.equal(fs.statSync(socketPath).mode & 0o777, 0o600);
-  }
+  const socketPath = path.join(stateDir, "hosts", `${host.pid}.sock`);
+  await waitForFile(socketPath);
+  assert.equal(fs.statSync(socketPath).mode & 0o777, 0o600);
+  assert.equal(fs.statSync(path.dirname(socketPath)).mode & 0o777, 0o700);
 
-  const agent = await connectWhenListening(socketPath);
+  const agent = net.createConnection(socketPath);
   const toAgent = { items: [], waiters: [] };
   agent.setEncoding("utf8");
   agent.on("data", (chunk) => chunk.split("\n").filter(Boolean).forEach((line) => pushValue(toAgent, JSON.parse(line))));
+  await new Promise((resolve) => agent.once("connect", resolve));
 
   agent.write(JSON.stringify({ id: 7, op: "ping" }) + "\n");
   const request = await nextValue(toExtension);
@@ -83,6 +66,92 @@ test("the host routes messages between agents and the extension", async (t) => {
 
   agent.end();
   assert.deepEqual(await nextValue(toExtension), { agent: 1, op: "agent.disconnected" });
+});
+
+function startHost(stateDir) {
+  return spawn(process.execPath, [HOST_SCRIPT], { env: { ...process.env, AGENT_COMPUTER_USE_HOME: stateDir } });
+}
+
+function exited(host) {
+  return new Promise((resolve) => host.once("exit", resolve));
+}
+
+test("each host has its own socket and leaves the old broker socket alone", async (t) => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "acu-"));
+  const legacy = path.join(stateDir, "broker.sock");
+  fs.writeFileSync(legacy, "");
+  const first = startHost(stateDir);
+  const second = startHost(stateDir);
+  t.after(() => {
+    first.kill();
+    second.kill();
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  });
+  const sockets = [first, second].map((host) => path.join(stateDir, "hosts", `${host.pid}.sock`));
+  await Promise.all(sockets.map(waitForFile));
+  assert.notEqual(sockets[0], sockets[1]);
+  assert.equal(fs.existsSync(legacy), true);
+});
+
+test("the host removes its socket when Chrome closes its input", async (t) => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "acu-"));
+  const host = startHost(stateDir);
+  t.after(() => {
+    host.kill();
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  });
+  const socketPath = path.join(stateDir, "hosts", `${host.pid}.sock`);
+  await waitForFile(socketPath);
+  const done = exited(host);
+  host.stdin.end();
+  await done;
+  assert.equal(fs.existsSync(socketPath), false);
+});
+
+test("the host removes its socket when it is told to stop", async (t) => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "acu-"));
+  const host = startHost(stateDir);
+  t.after(() => {
+    host.kill();
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  });
+  const socketPath = path.join(stateDir, "hosts", `${host.pid}.sock`);
+  await waitForFile(socketPath);
+  const done = exited(host);
+  host.kill("SIGTERM");
+  await done;
+  assert.equal(fs.existsSync(socketPath), false);
+});
+
+test("a host's socket can be connected to the moment its file appears, and no temporary file is left", async (t) => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "acu-"));
+  t.after(() => fs.rmSync(stateDir, { recursive: true, force: true }));
+  for (let round = 0; round < 12; round++) {
+    const host = startHost(stateDir);
+    t.after(() => host.kill());
+    const socketPath = path.join(stateDir, "hosts", `${host.pid}.sock`);
+    // Looks as often as it can, and connects the moment the file is there.
+    let outcome = null;
+    for (let attempt = 0; attempt < 200_000 && outcome === null; attempt++) {
+      if (!fs.existsSync(socketPath)) {
+        await new Promise((resolve) => setImmediate(resolve));
+        continue;
+      }
+      outcome = await new Promise((resolve) => {
+        const probe = net.createConnection(socketPath);
+        probe.once("connect", () => {
+          probe.destroy();
+          resolve("connected");
+        });
+        probe.once("error", (error) => resolve(error.code));
+      });
+    }
+    assert.equal(outcome, "connected", `round ${round}`);
+    const done = exited(host);
+    host.kill("SIGTERM");
+    await done;
+  }
+  assert.deepEqual(fs.readdirSync(path.join(stateDir, "hosts")), [], "neither the socket nor its temporary name is left");
 });
 
 test("the broker is a socket in the state folder, or on Windows a named pipe per user and folder", () => {

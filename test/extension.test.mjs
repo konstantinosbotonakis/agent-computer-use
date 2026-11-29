@@ -9,7 +9,7 @@ const MANIFEST = JSON.parse(fs.readFileSync(fileURLToPath(new URL("../extension/
 
 // Runs extension/background.js against a small fake of the chrome.* API, and plays the native
 // host: send() delivers a request and resolves with the extension's answer.
-function loadExtension({ windows = [] } = {}) {
+function loadExtension({ windows = [], email = "me@example.com", identityFails = false, brands, userAgent = "Mozilla/5.0 Chrome/130", brave } = {}) {
   const calls = [];
   // Objects made inside the extension's context have another Object prototype, so copy them.
   const record = (...call) => calls.push(JSON.parse(JSON.stringify(call)));
@@ -34,9 +34,17 @@ function loadExtension({ windows = [] } = {}) {
       onInstalled: event("installed"),
       onMessage: event("popup"),
     },
+    identity: {
+      getProfileUserInfo: async (options) => {
+        record("identity.getProfileUserInfo", options);
+        if (identityFails) throw new Error("no identity permission");
+        return { email, id: "1" };
+      },
+    },
     debugger: { onEvent: event("debugger.event"), onDetach: event("debugger.detach") },
     windows: {
       WINDOW_ID_NONE: -1,
+      onFocusChanged: event("windows.focus"),
       getLastFocused: async (options) => {
         record("windows.getLastFocused", options);
         const found = [...state.windows].reverse().find((window) => window.type === "normal");
@@ -83,7 +91,8 @@ function loadExtension({ windows = [] } = {}) {
       },
     },
   };
-  vm.runInNewContext(fs.readFileSync(BACKGROUND, "utf8"), { chrome, console, setTimeout, clearTimeout, Date }, { filename: BACKGROUND });
+  const navigator = { userAgent, userAgentData: brands ? { brands: brands.map((brand) => ({ brand })) } : undefined, brave };
+  vm.runInNewContext(fs.readFileSync(BACKGROUND, "utf8"), { chrome, navigator, console, setTimeout, clearTimeout, Date }, { filename: BACKGROUND });
 
   let nextId = 1;
   return {
@@ -100,6 +109,64 @@ function loadExtension({ windows = [] } = {}) {
 }
 
 const normalWindow = (id, extra = {}) => ({ id, type: "normal", focused: true, ...extra });
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+test("the manifest asks for the identity permissions that ping needs", () => {
+  assert.ok(MANIFEST.permissions.includes("identity"));
+  assert.ok(MANIFEST.permissions.includes("identity.email"));
+});
+
+test("ping says which profile and browser this is and when the user last used it", async () => {
+  const extension = loadExtension({ windows: [normalWindow(1)], brands: ["Not A Brand", "Chromium", "Google Chrome"] });
+  await settle();
+  const { result } = await extension.send("ping");
+  assert.equal(result.version, MANIFEST.version);
+  assert.equal(result.profile, "me@example.com");
+  assert.equal(result.browser, "Chrome");
+  assert.ok(Math.abs(result.lastFocusedAt - Date.now()) < 5000, "a focused window at startup counts as just used");
+  assert.deepEqual(extension.calls.find(([name]) => name === "identity.getProfileUserInfo")[1], { accountStatus: "ANY" });
+});
+
+test("ping gives an empty profile when the account cannot be read, and 0 when no window is focused", async () => {
+  for (const options of [{ identityFails: true }, { email: "" }]) {
+    const extension = loadExtension({ windows: [], ...options });
+    await settle();
+    const { result } = await extension.send("ping");
+    assert.equal(result.profile, "");
+    assert.equal(result.lastFocusedAt, 0);
+  }
+  const unfocused = loadExtension({ windows: [normalWindow(1, { focused: false })] });
+  await settle();
+  assert.equal((await unfocused.send("ping")).result.lastFocusedAt, 0);
+});
+
+test("ping names Brave, Edge, Chromium and Chrome", async () => {
+  const names = async (options) => (await loadExtension(options).send("ping")).result.browser;
+  assert.equal(await names({ brands: ["Chromium", "Not A Brand"], brave: {} }), "Brave");
+  assert.equal(await names({ brands: ["Chromium", "Brave"] }), "Brave");
+  assert.equal(await names({ brands: ["Chromium", "Microsoft Edge"] }), "Edge");
+  assert.equal(await names({ userAgent: "Mozilla/5.0 Chrome/130.0 Safari/537.36 Edg/130.0" }), "Edge");
+  assert.equal(await names({ brands: ["Chromium", "Not A Brand"] }), "Chromium");
+  assert.equal(await names({ brands: ["Chromium", "Google Chrome"] }), "Chrome");
+  assert.equal(await names({}), "Chrome", "falls back to Chrome when the browser does not say");
+});
+
+test("lastFocusedAt follows focus changes of normal windows only", async () => {
+  const extension = loadExtension({ windows: [normalWindow(1, { focused: false }), { id: 2, type: "popup" }, normalWindow(3, { focused: false })] });
+  await settle();
+  const lastFocusedAt = async () => (await extension.send("ping")).result.lastFocusedAt;
+  assert.equal(await lastFocusedAt(), 0);
+
+  const focus = extension.listeners["windows.focus"];
+  await focus(-1);
+  assert.equal(await lastFocusedAt(), 0, "focus leaving Chrome is not a use");
+  await focus(2);
+  assert.equal(await lastFocusedAt(), 0, "a popup is not a use");
+  await focus(999);
+  assert.equal(await lastFocusedAt(), 0, "a window that vanished is not a use");
+  await focus(3);
+  assert.ok(Math.abs((await lastFocusedAt()) - Date.now()) < 5000);
+});
 
 test("tabs.open uses the last focused normal window, in the background", async () => {
   const extension = loadExtension({ windows: [normalWindow(1), normalWindow(2)] });

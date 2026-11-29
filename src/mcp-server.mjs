@@ -5,6 +5,7 @@ import { z } from "zod";
 import { BrokerClient } from "./broker-client.mjs";
 import { Browser, defaultGroupColor, GROUP_COLORS } from "./browser.mjs";
 import { Desktop } from "./desktop.mjs";
+import { describeHost } from "./hosts.mjs";
 
 const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 const DEFAULT_GROUP = process.env.AGENT_COMPUTER_USE_GROUP ?? "🤖 Agent task";
@@ -33,7 +34,8 @@ function errorResult(error) {
 }
 
 export async function startMcpServer() {
-  const browser = new Browser(new BrokerClient());
+  const profileSwitchAllowed = toolAllowed("AGENT_COMPUTER_USE_ALLOW_PROFILE_SWITCH");
+  const browser = new Browser(new BrokerClient({ switching: profileSwitchAllowed }));
   const server = new McpServer({ name: "agent-computer-use", version });
   const evaluateAllowed = toolAllowed("AGENT_COMPUTER_USE_ALLOW_EVALUATE");
   const checkUrl = (url) => {
@@ -59,6 +61,39 @@ export async function startMcpServer() {
   );
 
   tool(
+    "profiles_list",
+    "List the browser profiles that are connected (Chrome, Brave, Edge and so on, each profile with the extension), with an id, the browser, the account email, when the user last used it and which one you are working in. You start in the profile the user used last, unless AGENT_COMPUTER_USE_PROFILE names another. Read-only.",
+    {},
+    async () =>
+      JSON.stringify(
+        // With switching turned off, the other profiles are not the agent's to know about.
+        (await browser.listProfiles()).filter((host) => profileSwitchAllowed || host.inUse).map((host) => ({
+          id: host.id,
+          browser: host.browser || null,
+          profile: host.profile || null,
+          lastFocusedAt: host.lastFocusedAt ? new Date(host.lastFocusedAt).toISOString() : null,
+          inUse: host.inUse,
+        })),
+        null,
+        2,
+      ),
+  );
+
+  const profileText = z.string().trim().min(1).describe("Part of the browser name, the account email or an id from profiles_list. Not case sensitive.");
+  if (profileSwitchAllowed) {
+    tool(
+      "profile_use",
+      "Switch to another browser profile that profiles_list shows. From then on you open and control tabs there. Only do this when the user asked you to work in another profile or browser. Tab ids belong to one profile, so if you still control tabs in the current one this refuses, unless releaseTabs is true, which lets go of them (they stay open for the user).",
+      { match: profileText, releaseTabs: z.boolean().optional().describe("Let go of the tabs you control in the current profile. They are not closed.") },
+      async ({ match, releaseTabs }) => {
+        const { host, switched, released } = await browser.useProfile(match, { releaseTabs });
+        if (!switched) return `You are already working in ${describeHost(host)}.`;
+        return `Now working in ${describeHost(host)}.${released ? ` You let go of ${released} tab(s) in the previous profile; they stay open there.` : ""}`;
+      },
+    );
+  }
+
+  tool(
     "tab_open",
     "Open a URL in a new background tab of the user's Chrome, inside a tab group named for your task. The user's focus, pointer and current tab are not touched. Use the same group title for every tab of one task. The group gets a colour that stays the same for that title, so the user can tell tasks apart. Returns the tab id that every other tool takes.",
     {
@@ -68,9 +103,13 @@ export async function startMcpServer() {
         .enum(GROUP_COLORS)
         .optional()
         .describe("Colour for the tab group. Leave it out to get the colour chosen for this group title, and to keep the colour of a group that already exists."),
+      ...(profileSwitchAllowed
+        ? { profile: profileText.optional().describe("Switch to this browser profile first, exactly as profile_use does, then open the tab there. You stay in that profile afterwards.") }
+        : {}),
     },
-    ({ url, group, color }) => {
+    async ({ url, group, color, profile }) => {
       checkUrl(url);
+      if (profile) await browser.useProfile(profile);
       const title = group ?? DEFAULT_GROUP;
       return browser.openTab({ url, group: title, color, defaultColor: defaultGroupColor(title) });
     },

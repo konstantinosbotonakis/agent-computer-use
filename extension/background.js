@@ -14,6 +14,9 @@ const RECONNECT_DELAY_MS = 10 * 1000;
 const IDLE_DETACH_MS = 2 * 60 * 1000;
 
 let hostPort = null;
+// When the user last focused a normal window of this profile, in ms since 1970. Agents that find
+// several profiles use the one with the newest time.
+let lastFocusedAt = 0;
 const tabOwners = new Map(); // tab id -> agent id
 const detachTimers = new Map(); // attached tab id -> idle detach timer
 const pendingAttaches = new Map(); // tab id -> attach promise
@@ -175,8 +178,33 @@ function releaseAgent(agent) {
   }
 }
 
+function browserName() {
+  const brands = (navigator.userAgentData?.brands ?? []).map(({ brand }) => brand);
+  if (navigator.brave || brands.includes("Brave")) return "Brave";
+  if (brands.includes("Microsoft Edge") || /\bEdg\//.test(navigator.userAgent)) return "Edge";
+  if (brands.includes("Chromium") && !brands.includes("Google Chrome")) return "Chromium";
+  return "Chrome";
+}
+
+// Tells an agent which profile this extension runs in. The email is empty when the profile is
+// not signed in to Chrome.
+async function ping() {
+  let email = "";
+  try {
+    ({ email = "" } = await chrome.identity.getProfileUserInfo({ accountStatus: "ANY" }));
+  } catch {
+    // Without the identity permission, or when Chrome cannot say, the profile has no name.
+  }
+  return {
+    version: chrome.runtime.getManifest().version,
+    profile: email,
+    browser: browserName(),
+    lastFocusedAt,
+  };
+}
+
 const operations = {
-  ping: () => ({ version: chrome.runtime.getManifest().version }),
+  ping,
   "tabs.list": listTabs,
   "tabs.open": openTab,
   "tabs.claim": claimTab,
@@ -201,6 +229,13 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   releaseTab(tabId);
 });
 
+chrome.windows.onFocusChanged.addListener(async (windowId) => {
+  if (windowId === chrome.windows.WINDOW_ID_NONE) return;
+  const focusedAt = Date.now();
+  const window = await chrome.windows.get(windowId).catch(() => null);
+  if (window?.type === "normal") lastFocusedAt = focusedAt;
+});
+
 // The popup asks for status and can release every agent tab at once.
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === "status") {
@@ -222,3 +257,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 chrome.runtime.onStartup.addListener(connectHost);
 chrome.runtime.onInstalled.addListener(connectHost);
 connectHost();
+chrome.windows
+  .getLastFocused({ windowTypes: ["normal"] })
+  .then((window) => {
+    if (window?.focused) lastFocusedAt = Date.now();
+  })
+  .catch(() => {});

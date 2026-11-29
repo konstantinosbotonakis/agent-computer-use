@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { describeHost } from "./hosts.mjs";
 import { parseKeyCombo } from "./keys.mjs";
 import { describePage, focusElement, locateElement, readPageText, scrollPage, selectOptions, snapshotPage } from "./page-scripts.mjs";
 
@@ -56,6 +57,7 @@ class TabState {
 export class Browser {
   #broker;
   #tabs = new Map(); // tab id -> TabState
+  #owned = new Set(); // ids of the tabs this agent opened or claimed and still controls
 
   constructor(broker) {
     this.#broker = broker;
@@ -70,13 +72,17 @@ export class Browser {
   #handleEvent({ event, params }) {
     if (event === "bridge.closed") {
       this.#tabs.clear();
+      this.#owned.clear();
+      return;
+    }
+    if (event === "tab.closed" || event === "tab.released") {
+      this.#tabs.delete(params.tabId);
+      this.#owned.delete(params.tabId);
       return;
     }
     const state = this.#tabs.get(params.tabId);
     if (!state) return;
-    if (event === "tab.closed" || event === "tab.released") {
-      this.#tabs.delete(params.tabId);
-    } else if (event === "tab.detached") {
+    if (event === "tab.detached") {
       state.worldContextId = null;
       if (params.reason === "canceled_by_user") state.stoppedByUser = true;
     } else if (event === "cdp.event") {
@@ -285,9 +291,33 @@ export class Browser {
     return this.#broker.request("tabs.list");
   }
 
+  listProfiles() {
+    return this.#broker.listProfiles();
+  }
+
+  // Switches this agent to the profile that text names (see pickHost). Tab ids belong to one
+  // profile, so the agent has to be done with its tabs there: close them, or pass releaseTabs to
+  // let go of them, which leaves them open for the user.
+  async useProfile(text, { releaseTabs = false } = {}) {
+    const target = await this.#broker.resolveHost(text);
+    const current = this.#broker.host;
+    if (current?.socketPath === target.socketPath) return { host: target, switched: false, released: 0 };
+    const released = this.#owned.size;
+    if (released > 0 && !releaseTabs) {
+      throw new Error(
+        `You still control ${released} tab(s) in ${describeHost(current)} (tab ids ${[...this.#owned].join(", ")}). Close them with tab_close first, or switch with releaseTabs: true to let go of them. They stay open for the user.`,
+      );
+    }
+    await this.#broker.switchTo(target);
+    // Connecting now reports a host that has just gone away here, not on the next tool call.
+    await this.#broker.request("ping");
+    return { host: target, switched: true, released };
+  }
+
   // color repaints the group when it already exists. defaultColor only colours a new group.
   async openTab({ url, group, color, defaultColor }) {
     const { tabId } = await this.#broker.request("tabs.open", { url, group, color, defaultColor });
+    this.#owned.add(tabId);
     await this.#ready(tabId);
     if (url && url !== "about:blank") await this.#waitForDocument(tabId, { leaveBlank: true });
     return this.#summary(tabId, `Opened tab ${tabId} in the background, in the tab group "${group}".`);
@@ -295,6 +325,7 @@ export class Browser {
 
   async claimTab(tabId) {
     await this.#broker.request("tabs.claim", { tabId });
+    this.#owned.add(tabId);
     await this.#ready(tabId);
     return this.#summary(tabId, `You now control tab ${tabId}. It stays in its current group and position.`);
   }
@@ -302,6 +333,7 @@ export class Browser {
   async closeTab(tabId) {
     await this.#broker.request("tabs.close", { tabId });
     this.#tabs.delete(tabId);
+    this.#owned.delete(tabId);
     return `Closed tab ${tabId}.`;
   }
 

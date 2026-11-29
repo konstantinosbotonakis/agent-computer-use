@@ -18,6 +18,8 @@ Let AI coding agents running on the user's own computer open, read and operate b
 ## Permission justifications
 
 - **debugger:** Required to read page content and send clicks and key presses to the tabs that a local agent opened or that the user asked it to use. The extension attaches only to those tabs and detaches after two idle minutes. Chrome shows its debugging notice while attached, and dismissing it stops the agent on that tab.
+- **identity:** Lets the extension call `chrome.identity.getProfileUserInfo`, which says which account the Chrome profile is signed in to. It is used for nothing else, and it only does something together with `identity.email`.
+- **identity.email:** Read the email address of the account the Chrome profile is signed in to, with `chrome.identity.getProfileUserInfo`. When the user has the extension in several profiles or browsers (Chrome, Brave, Edge and so on), the local program shows each profile's email so the user can choose one, with `profile_use`, `AGENT_COMPUTER_USE_PROFILE` or `doctor`, and so `profiles_list` can tell them apart. The email is passed only to the local program on the same computer. It is empty when the profile is not signed in, and the extension works without it.
 - **nativeMessaging:** The only connection to the local Agent Computer Use program, which the user installs separately and which passes commands from the user's coding agents. The program accepts connections only from processes of the same user account.
 - **tabGroups:** Keeps each task's tabs together in a named tab group, apart from the user's own tabs.
 - **tabs:** Reads tab titles and URLs so an agent can list open tabs and the popup can show which tabs agents control.
@@ -30,7 +32,7 @@ Answer **No, I am not using remote code**, with this note: all extension code is
 
 ## Data usage
 
-Select **Website content** and **Web history**, because the extension reads page content and tab URLs for the user's local agents. Certify that the data is not sold, not used for unrelated purposes and not used for creditworthiness. It is sent only to the local program on the same device, as described in the privacy policy.
+Select **Website content**, **Web history** and **Personally identifiable information**, because the extension reads page content and tab URLs for the user's local agents, and the email address of the signed-in profile so agents can tell profiles apart. Certify that the data is not sold, not used for unrelated purposes and not used for creditworthiness. It is sent only to the local program on the same device, as described in the privacy policy.
 
 ## Images
 

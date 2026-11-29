@@ -17,8 +17,22 @@ export function brokerSocketPath(stateDir, platform = process.platform) {
   return String.raw`\\.\pipe\agent-computer-use-` + hash;
 }
 
+// Each native host listens on its own socket, named after its process id, because Chrome starts
+// one host per profile. Agents find the hosts by listing HOSTS_DIR. BROKER_SOCKET is where earlier
+// versions of the host listened.
+export const HOSTS_DIR = path.join(STATE_DIR, "hosts");
 export const BROKER_SOCKET = brokerSocketPath(STATE_DIR);
 export const HOST_LAUNCHER = path.join(STATE_DIR, process.platform === "win32" ? "native-host.cmd" : "native-host.sh");
+
+// Where the host with this process id listens: hosts/<pid>.sock, or on Windows a named pipe made
+// from the broker's pipe name and the process id. A pipe is not a file, so on Windows the host
+// also leaves hosts/<pid>.pipe, an empty marker that tells agents the pipe exists. They derive the
+// pipe's name from the marker's name, so what the file holds is never used to choose where to connect.
+export function hostSocketPath(stateDir, pid, platform = process.platform) {
+  if (platform !== "win32") return path.join(stateDir, "hosts", `${pid}.sock`);
+  return `${brokerSocketPath(stateDir, platform)}-${pid}`;
+}
+
 // install copies the host and the extension here, so they keep working after npx clears its
 // cache or the package moves.
 export const INSTALLED_HOST_DIR = path.join(STATE_DIR, "host");

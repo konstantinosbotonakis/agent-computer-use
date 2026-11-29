@@ -1,12 +1,11 @@
 #!/usr/bin/env node
 import fs from "node:fs";
-import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Desktop, ensureHelper, stopKeepAwake } from "../src/desktop.mjs";
+import { describeHost, discoverHosts } from "../src/hosts.mjs";
 import {
-  BROKER_SOCKET,
   EXTENSION_ID,
   HOST_LAUNCHER,
   INSTALLED_EXTENSION_DIR,
@@ -168,29 +167,6 @@ async function uninstall() {
   console.log("Removed the native host registration. Remove the extension at chrome://extensions.");
 }
 
-function ping() {
-  return new Promise((resolve, reject) => {
-    const socket = net.createConnection(BROKER_SOCKET);
-    const timer = setTimeout(() => {
-      socket.destroy();
-      reject(new Error("the extension did not answer within 5 seconds"));
-    }, 5000);
-    socket.setEncoding("utf8");
-    socket.once("connect", () => socket.write(JSON.stringify({ id: 1, op: "ping" }) + "\n"));
-    socket.once("data", (line) => {
-      clearTimeout(timer);
-      socket.end();
-      const message = JSON.parse(line.split("\n")[0]);
-      if (message.error) reject(new Error(message.error));
-      else resolve(message.result);
-    });
-    socket.once("error", (error) => {
-      clearTimeout(timer);
-      reject(error);
-    });
-  });
-}
-
 async function doctor() {
   let healthy = true;
   const report = (ok, message) => {
@@ -210,17 +186,23 @@ async function doctor() {
     report(manifests.length > 0, manifests.length ? `native host registered for ${manifests.length} browser(s)` : "native host not registered: run agent-computer-use install");
   }
   report(fs.existsSync(HOST_LAUNCHER), fs.existsSync(HOST_LAUNCHER) ? `host launcher at ${HOST_LAUNCHER}` : "host launcher missing: run agent-computer-use install");
-  try {
-    const { version } = await ping();
-    report(true, `extension ${version} answered through ${BROKER_SOCKET}`);
+  // The extension in every connected profile answers, so each one is checked on its own.
+  const hosts = await discoverHosts({ timeoutMs: 5000 });
+  if (hosts.length === 0) {
+    report(false, "extension not reachable. Check that Chrome is running and the extension is loaded and enabled.");
+  }
+  for (const host of hosts) {
+    const lastUsed = host.lastFocusedAt ? `last used ${new Date(host.lastFocusedAt).toLocaleString()}` : "not used since the extension started";
+    report(true, `extension ${host.version} answered for ${describeHost(host)} (${lastUsed})`);
     report(
-      version === PACKAGE.version,
-      version === PACKAGE.version
-        ? `extension and package are both version ${version}`
-        : `extension ${version} differs from package ${PACKAGE.version}: run install again, then reload the extension`,
+      host.version === PACKAGE.version,
+      host.version === PACKAGE.version
+        ? `extension and package are both version ${host.version}`
+        : `extension ${host.version} differs from package ${PACKAGE.version}: run install again, then reload the extension`,
     );
-  } catch (error) {
-    report(false, `extension not reachable (${error.code ?? error.message}). Check that Chrome is running and the extension is loaded and enabled.`);
+  }
+  if (hosts.length > 1) {
+    note("info", "several profiles are connected: agents use the one you used last, or the one named in AGENT_COMPUTER_USE_PROFILE");
   }
   // Desktop control is optional, so these lines never make doctor fail.
   if (process.platform === "darwin") {

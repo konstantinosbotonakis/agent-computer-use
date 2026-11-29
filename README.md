@@ -77,15 +77,15 @@ A short line in your agent instructions helps the agent pick the right tool, for
 flowchart LR
   A1[Agent 1] -->|MCP over stdio| M1[agent-computer-use mcp]
   A2[Agent 2] -->|MCP over stdio| M2[agent-computer-use mcp]
-  M1 -->|JSON lines| S[(Unix socket<br>~/.agent-computer-use/broker.sock)]
+  M1 -->|JSON lines| S[(Unix socket<br>~/.agent-computer-use/hosts/PID.sock)]
   M2 -->|JSON lines| S
   S --- H[Native host<br>started by Chrome]
   H -->|native messaging| E[Agent Computer Use extension]
   E -->|chrome.debugger| T[Agent tabs in the background]
 ```
 
-- Chrome starts the native host when the extension loads. The host listens on a Unix socket that only your user account can open. On Windows it listens on a named pipe, `\\.\pipe\agent-computer-use-<hash>`, instead.
-- Each agent runs `agent-computer-use mcp`, which connects to that socket and exposes browser tools.
+- Chrome starts a native host for each profile whose extension is loaded. Each host listens on its own Unix socket, `hosts/<process id>.sock`, that only your user account can open, and removes it when it stops. On Windows each host listens on its own named pipe, `\\.\pipe\agent-computer-use-<hash>-<process id>`, and leaves an empty marker file, `hosts/<process id>.pipe`, so that agents can find it. It removes the marker when it stops.
+- Each agent runs `agent-computer-use mcp`, which finds the hosts, picks a profile (see [Several browsers and profiles](#several-browsers-and-profiles)), connects to it and exposes browser tools.
 - The extension opens agent tabs with `active: false`, puts them in a coloured tab group named after the task, and forwards the agent's DevTools commands to those tabs through `chrome.debugger`.
 - Clicks and key presses go straight to the page as DevTools input events. Pages see real, trusted events, and your pointer stays where it is.
 - The extension detaches the debugger after two quiet minutes, so Chrome's "started debugging this browser" bar shows only while an agent is working. Dismissing that bar stops the agent on that tab.
@@ -100,24 +100,45 @@ Every tab an agent opens goes into a tab group named after its task, so you can 
 - `tab_open` takes an optional `color` (`grey`, `blue`, `red`, `yellow`, `green`, `pink`, `purple`, `cyan` or `orange`). It repaints the group if it already exists. Without it, an existing group keeps the colour it has.
 - `AGENT_COMPUTER_USE_GROUP` sets the title agents use when they do not give one. `AGENT_COMPUTER_USE_COLOR` sets the colour of every new group, in place of the one worked out from the title.
 
+## Several browsers and profiles
+
+You can have the extension in more than one Chrome profile, and in more than one browser at once: Chrome, Chrome Beta or Canary, Brave, Edge and Chromium all work, each with its own profiles. Each one connects separately. An agent starts in the profile you used last, like a person would. The extension notes when you last focused one of its windows, and the agent picks the newest.
+
+- `profiles_list` shows every connected profile: an `id`, the browser, the account email, when you last used it (`lastFocusedAt`) and which one the agent is `inUse`. `doctor` lists them too. An `id` is the browser and email, such as `brave:me@example.com`. When two profiles would have the same one (the same account in Chrome and in Chrome Canary, or profiles that are not signed in), it ends with a short code, such as `chrome:me@example.com#3fa2b1`.
+- `profile_use` with `match` switches the agent to another profile. `match` is any part of the browser name, the account email or an `id`, and ignores case. If several profiles match, the one you used last wins, and an `id` that matches exactly always wins. `tab_open` takes the same text as `profile`, to switch and open a tab in one call. The agent stays in the new profile.
+- Tabs belong to one profile's extension. So `profile_use` refuses while the agent still controls tabs in its current profile, and tells it which. The agent closes them with `tab_close`, or passes `releaseTabs: true` to let go of them. Letting go does not close them. They stay open for you, and no agent controls them.
+- To start an agent in a particular profile, set `AGENT_COMPUTER_USE_PROFILE` to the same kind of text, for example `work@example.com` or `brave`. If nothing matches, the error lists the profiles that are connected. An agent can still switch afterwards, unless you set `AGENT_COMPUTER_USE_ALLOW_PROFILE_SWITCH=0`. That also makes `profiles_list` show only the profile the agent is in, and the error for a profile that is not connected say only that it is not connected, with no list of the others.
+- An agent stays in its profile until its MCP session ends, and never moves to another profile because that one became the newest. Agent Computer Use has nothing to go by to recognise a profile again once its host has gone, because a host can start again with the same details as another profile (and process ids, which name its socket, are used again). So when the profile's host goes away, for example when Chrome restarts, the agent's calls fail and say so. Start the agent again, or choose the profile again with `profile_use`.
+- A profile that is not signed in to Chrome has no email, so it can only be told apart by its browser or by being the one you used last.
+- The extension cannot tell Chrome's release channels apart, so Chrome Beta and Canary both show as `Chrome`. Use the `id` to pick between them.
+- Tabs open in the profile's last used window. If that profile has no normal window open, the extension makes one without taking focus.
+
+An older version of the extension does not report its profile. It still works, but it counts as never used, so another profile wins.
+
+After upgrading, restart the MCP servers of your agents (start a new session). One that was started before the upgrade only looks at the old `broker.sock`, which the new host no longer makes, so it cannot see the per-profile sockets.
+
 ## Settings
 
 Set these in the `env` of the agent's MCP server entry. They are all optional.
 
 | Variable | What it does |
 |---|---|
+| `AGENT_COMPUTER_USE_PROFILE` | Start in the profile whose `id`, account email or browser name contains this text. Without it, agents start in the profile you used last. |
 | `AGENT_COMPUTER_USE_GROUP` | The tab group title for tabs opened without a `group`. Defaults to `🤖 Agent task`. |
 | `AGENT_COMPUTER_USE_COLOR` | The colour of every new tab group, one of the colours above. Without it, the colour comes from the group title. |
 | `AGENT_COMPUTER_USE_ALLOW_CLAIM` | Set to `0` or `false` to leave out `tab_claim`. See [Security](#security). |
 | `AGENT_COMPUTER_USE_ALLOW_EVALUATE` | Set to `0` or `false` to leave out `evaluate`. See [Security](#security). |
+| `AGENT_COMPUTER_USE_ALLOW_PROFILE_SWITCH` | Set to `0` or `false` to leave out `profile_use` and the `profile` option of `tab_open`, so agents stay where they start, and to make `profiles_list` show only the profile they are in. See [Security](#security). |
 | `AGENT_COMPUTER_USE_HOME` | Where the host, extension, sockets and desktop helper live. Defaults to `~/.agent-computer-use`. |
 
 ## Tools
 
 | Tool | What it does |
 |---|---|
+| `profiles_list` | Lists the connected browser profiles, with id, browser, account and when you last used each, and which one the agent is using |
+| `profile_use` | Switches the agent to another browser profile, by browser name, account email or id |
 | `tabs_list` | Lists every open tab with its id, title, URL and group, and whether you control it |
-| `tab_open` | Opens a URL in a new background tab inside a named, coloured tab group |
+| `tab_open` | Opens a URL in a new background tab inside a named, coloured tab group, optionally in another profile |
 | `tab_claim` | Takes control of a tab you already have open, for when you ask an agent to work in it |
 | `tab_close` | Closes a tab the agent controls |
 | `navigate` | Loads a URL, or goes back, forward or reloads, and waits for the page |
@@ -166,11 +187,12 @@ macOS grants Accessibility and Screen Recording to the app that starts the agent
 ## Security
 
 - Only this extension can start the native host: its manifest lists the extension's ID in `allowed_origins`.
-- The socket lives in `~/.agent-computer-use` with mode `600`, so only processes running as your user can connect. Any such process can use the tools, which is the same trust level as your user account.
-- On Windows the named pipe keeps Windows' default access rules: full access for your account, administrators and SYSTEM, and read-only access for everyone else. Read-only access is not enough to send commands, so other standard accounts cannot use the tools, but administrators can. Pipe names are shared by the whole machine, and another account that knows your user name and folder could create the pipe first.
+- The sockets live in `~/.agent-computer-use/hosts`, a folder with mode `700`, and have mode `600`, so only processes running as your user can connect. Any such process can use the tools, which is the same trust level as your user account.
+- On Windows each host's named pipe keeps Windows' default access rules: full access for your account, administrators and SYSTEM, and read-only access for everyone else. Read-only access is not enough to send commands, so other standard accounts cannot use the tools, but administrators can. Pipe names are shared by the whole machine, and another account that knows your user name and folder could create a pipe first. A host that cannot create its pipe exits without leaving a marker, and an agent only connects to the pipe that a marker in your own folder names by process id.
 - An agent can only send commands to tabs it opened or claimed. `tab_claim` accepts any tab id, so tell your agents to claim a tab only when you ask. To take the tool away altogether, set `AGENT_COMPUTER_USE_ALLOW_CLAIM=0` (or `false`) in the MCP server's `env`. An agent that a web page has tricked then has no way to grab your signed-in tabs. It is on by default so existing setups keep working.
 - `AGENT_COMPUTER_USE_ALLOW_EVALUATE=0` (or `false`) leaves out the `evaluate` tool, so agents cannot run their own JavaScript in the pages of sites you are signed in to, where it could read or change your accounts. `tab_open` and `navigate` then also refuse `javascript:` addresses.
-- Those two settings change what one MCP server offers its agent. They do not stop another program running as your user from using the socket.
+- Agents can move between the profiles that have the extension, with `profile_use`, so pointing an agent at one profile with `AGENT_COMPUTER_USE_PROFILE` only sets where it starts. Set `AGENT_COMPUTER_USE_ALLOW_PROFILE_SWITCH=0` (or `false`) to leave out `profile_use` and the `profile` option of `tab_open`, and the agent stays where you put it. `profiles_list` then shows only that profile, so the agent does not learn about the others.
+- Those settings change what one MCP server offers its agent. They do not stop another program running as your user from using the socket.
 - Agents can read and change everything in the tabs they control, including signed-in sessions. Keep that in mind before you point an agent at an account.
 - On macOS, agents can read and operate every app the user can, through the permissions of the app that runs them.
 - The extension's popup lists the tabs agents control and has a button to release them all.
