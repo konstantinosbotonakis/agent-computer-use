@@ -39,7 +39,8 @@ test("stableNodePath prefers a node on PATH that is not in a version-specific fo
   assert.equal(stableNodePath({ pathEnv: pathOf(path.dirname(cellar)), execPath: cellar }), cellar);
 });
 
-test("install writes the stable node path into the launcher and the MCP settings it prints", (t) => {
+// Windows gets a .cmd launcher, and its node is always the running one.
+test("install writes the stable node path into the launcher and the MCP settings it prints", { skip: process.platform === "win32" }, (t) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "acu-home-"));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   fs.mkdirSync(path.join(home, process.platform === "darwin" ? "Library/Application Support/Google/Chrome" : ".config/google-chrome"), { recursive: true });

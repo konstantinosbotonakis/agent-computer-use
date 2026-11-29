@@ -70,10 +70,14 @@ case "$1" in
 esac`,
 );
 
+// The desktop tools are macOS only, and these tests fake swiftc, open and launchctl with shell
+// scripts, which Windows cannot run.
+const unixOnly = { skip: process.platform === "win32" };
+
 const desktop = await import("../src/desktop.mjs");
 const { Desktop } = desktop;
 
-test("the helper source is found when the checkout path has a space in it", async (t) => {
+test("the helper source is found when the checkout path has a space in it", unixOnly, async (t) => {
   const copy = fs.mkdtempSync(path.join(os.tmpdir(), "acu path with spaces "));
   t.after(() => fs.rmSync(copy, { recursive: true, force: true }));
   fs.cpSync(fileURLToPath(new URL("../src", import.meta.url)), path.join(copy, "src"), { recursive: true });
@@ -83,7 +87,7 @@ test("the helper source is found when the checkout path has a space in it", asyn
   assert.equal(fs.existsSync(desktop.HELPER_SOURCE), true);
 });
 
-test("agents starting at once compile the helper once, into a folder of their own", async () => {
+test("agents starting at once compile the helper once, into a folder of their own", unixOnly, async () => {
   reset();
   const paths = await Promise.all([desktop.ensureHelper(), desktop.ensureHelper(), desktop.ensureHelper()]);
   assert.equal(new Set(paths).size, 1);
@@ -101,7 +105,7 @@ test("agents starting at once compile the helper once, into a folder of their ow
   assert.equal(log("swiftc.log").length, 1, "an existing helper is not compiled again");
 });
 
-test("a failed compile is reported, cleaned up, and tried again on the next call", async () => {
+test("a failed compile is reported, cleaned up, and tried again on the next call", unixOnly, async () => {
   reset();
   const helper = await desktop.ensureHelper();
   fs.rmSync(helper);
@@ -115,7 +119,7 @@ test("a failed compile is reported, cleaned up, and tried again on the next call
   assert.equal(await desktop.ensureHelper(), helper);
 });
 
-test("desktop_open and desktop_focus refuse values that start with a dash, without running open", async () => {
+test("desktop_open and desktop_focus refuse values that start with a dash, without running open", unixOnly, async () => {
   reset();
   const mac = new Desktop();
   await assert.rejects(mac.open({ app: "-a" }), /cannot start with "-"/);
@@ -126,7 +130,7 @@ test("desktop_open and desktop_focus refuse values that start with a dash, witho
   assert.deepEqual(log("open.log"), []);
 });
 
-test("desktop_open ends open's options before the address, so an address is never an option", async () => {
+test("desktop_open ends open's options before the address, so an address is never an option", unixOnly, async () => {
   reset();
   const mac = new Desktop();
   await mac.open({ app: "Finder", url: "/tmp/notes.txt" });
@@ -135,7 +139,7 @@ test("desktop_open ends open's options before the address, so an address is neve
   assert.deepEqual(log("open.log"), ["-g -a Finder -- /tmp/notes.txt", "-g -- https://example.com", "-g -a Safari"]);
 });
 
-test("a name with one dot is an app name, and a reverse-DNS name is a bundle id that falls back to a name", async () => {
+test("a name with one dot is an app name, and a reverse-DNS name is a bundle id that falls back to a name", unixOnly, async () => {
   reset();
   const mac = new Desktop();
   await mac.open({ app: "Node.js" });
@@ -153,14 +157,14 @@ test("a name with one dot is an app name, and a reverse-DNS name is a bundle id 
   ]);
 });
 
-test("a process id is turned into the app's path by the helper", async () => {
+test("a process id is turned into the app's path by the helper", unixOnly, async () => {
   reset();
   await new Desktop().open({ app: "123" });
   assert.deepEqual(log("open.log"), ["-g -a /Applications/Fake.app"]);
   assert.match(log("helper.log")[0], /^find_app\t\{"app":"123"\}$/);
 });
 
-test("typed text goes to the helper on stdin, never on its command line, and never comes back in an error", async () => {
+test("typed text goes to the helper on stdin, never on its command line, and never comes back in an error", unixOnly, async () => {
   reset();
   const mac = new Desktop();
   const secret = "correct-horse-battery-staple";
@@ -181,18 +185,18 @@ test("typed text goes to the helper on stdin, never on its command line, and nev
   );
 });
 
-test("the time allowed for typing grows with the length of the text", () => {
+test("the time allowed for typing grows with the length of the text", unixOnly, () => {
   assert.equal(desktop.typeTimeoutMs(""), 60_000);
   assert.ok(desktop.typeTimeoutMs("x".repeat(1000)) > desktop.typeTimeoutMs("x".repeat(10)));
   assert.ok(desktop.typeTimeoutMs("x".repeat(10_000)) >= 60_000 + 10_000 * 10, "at least ten milliseconds a character");
 });
 
-test("desktop_screenshot says so when Screen Recording has not been allowed", async () => {
+test("desktop_screenshot says so when Screen Recording has not been allowed", unixOnly, async () => {
   reset();
   await assert.rejects(new Desktop().screenshot({}), /Screen Recording.*System Settings/s);
 });
 
-test("turning keep-awake on twice waits for launchd to forget the job before submitting it again", async () => {
+test("turning keep-awake on twice waits for launchd to forget the job before submitting it again", unixOnly, async () => {
   reset();
   const mac = new Desktop();
   assert.match(await mac.keepAwake({ on: true }), /Keep-awake is on/);
@@ -203,7 +207,7 @@ test("turning keep-awake on twice waits for launchd to forget the job before sub
   assert.equal(fs.existsSync(path.join(shims, "awake")), false);
 });
 
-test("stopKeepAwake removes the job, and does not mind when there is none", async () => {
+test("stopKeepAwake removes the job, and does not mind when there is none", unixOnly, async () => {
   reset();
   await desktop.stopKeepAwake();
   assert.deepEqual(log("launchctl.log"), [`remove ${desktop.KEEP_AWAKE_LABEL}`]);
