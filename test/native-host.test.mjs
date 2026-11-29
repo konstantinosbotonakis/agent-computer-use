@@ -178,6 +178,68 @@ test("the host answers the extension's ping itself, and does not pass it to agen
   agent.destroy();
 });
 
+async function connectedAgent(t) {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "acu-"));
+  const host = startHost(stateDir);
+  t.after(() => {
+    host.kill();
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  });
+  const toExtension = { items: [], waiters: [] };
+  host.stdout.on("data", createMessageReader((message) => pushValue(toExtension, message)));
+  const socketPath = path.join(stateDir, "hosts", `${host.pid}.sock`);
+  await waitForFile(socketPath);
+  const agent = net.createConnection(socketPath);
+  const toAgent = { items: [], waiters: [] };
+  let closed = false;
+  agent.setEncoding("utf8");
+  agent.on("data", (chunk) => chunk.split("\n").filter(Boolean).forEach((line) => pushValue(toAgent, JSON.parse(line))));
+  agent.on("close", () => (closed = true));
+  agent.on("error", () => {});
+  await new Promise((resolve) => agent.once("connect", resolve));
+  return { agent, toAgent, toExtension, isClosed: () => closed };
+}
+
+test("a request too big for Chrome's 1 MB limit is refused, and the agent can carry on", async (t) => {
+  const { agent, toAgent, toExtension } = await connectedAgent(t);
+
+  agent.write(JSON.stringify({ id: 9, op: "cdp.send", params: { text: "x".repeat(1_500_000) } }) + "\n");
+  const refusal = await nextValue(toAgent);
+  assert.equal(refusal.id, 9);
+  assert.match(refusal.error, /request too large/);
+
+  // Just under the limit still goes through, and nothing of the big one reached the extension.
+  agent.write(JSON.stringify({ id: 10, op: "cdp.send", params: { text: "x".repeat(900_000) } }) + "\n");
+  agent.write(JSON.stringify({ id: 11, op: "ping" }) + "\n");
+  const first = await nextValue(toExtension);
+  assert.equal(first.id, 10);
+  assert.equal(first.params.text.length, 900_000);
+  assert.deepEqual(await nextValue(toExtension), { id: 11, op: "ping", agent: 1 });
+});
+
+test("the host drops a connection that sends an endless line", async (t) => {
+  const { agent, isClosed } = await connectedAgent(t);
+  const piece = "x".repeat(1_000_000);
+  for (let sent = 0; sent < 12 && !isClosed(); sent++) {
+    agent.write(piece);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  for (let attempt = 0; attempt < 100 && !isClosed(); attempt++) await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(isClosed(), true);
+});
+
+test("an agent cannot send the host's or the extension's own operations", async (t) => {
+  const { agent, toAgent, toExtension } = await connectedAgent(t);
+  for (const op of ["host.pong", "host.ping", "host.anything", "agent.disconnected"]) {
+    agent.write(JSON.stringify({ id: 4, op, buildId: "forged" }) + "\n");
+    const answer = await nextValue(toAgent);
+    assert.equal(answer.id, 4, op);
+    assert.match(answer.error, new RegExp(`${op.replace(".", "\\.")} is not one that agents can use`));
+  }
+  agent.write(JSON.stringify({ id: 5, op: "ping" }) + "\n");
+  assert.deepEqual(await nextValue(toExtension), { id: 5, op: "ping", agent: 1 }, "nothing before it reached the extension");
+});
+
 test("the broker is a socket in the state folder, or on Windows a named pipe per user and folder", () => {
   assert.equal(brokerSocketPath("/home/me/.agent-computer-use", "linux"), path.join("/home/me/.agent-computer-use", "broker.sock"));
   const pipe = brokerSocketPath(String.raw`C:\Users\me\.agent-computer-use`, "win32");

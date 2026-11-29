@@ -17,6 +17,12 @@ import path from "node:path";
 import { createMessageReader, encodeMessage } from "./native-messaging.mjs";
 import { HOSTS_DIR, hostSocketPath, STATE_DIR } from "./paths.mjs";
 
+// Chrome closes its connection to a native host that sends it a message of more than 1 MB, which
+// would end every agent's session at once. A request that would not fit is refused instead.
+const MAX_MESSAGE_BYTES = 1_000_000;
+// A line that has not ended after this much is not a request, so the connection is dropped.
+const MAX_LINE_LENGTH = 8 * 1024 * 1024;
+
 const agentSockets = new Map(); // agent id -> socket
 let nextAgentId = 1;
 
@@ -52,7 +58,19 @@ function handleAgentLine(agentId, line) {
     sendToAgent(agentId, { error: "The message is not valid JSON." });
     return;
   }
-  sendToExtension({ ...message, agent: agentId });
+  // Operations in these namespaces are the host's and the extension's own: an agent that sent
+  // host.pong, say, would be pretending to be the host.
+  if (/^(host|agent)\./.test(String(message?.op))) {
+    sendToAgent(agentId, { id: message.id, error: `The operation ${message.op} is not one that agents can use.` });
+    return;
+  }
+  const forwarded = { ...message, agent: agentId };
+  const size = Buffer.byteLength(JSON.stringify(forwarded));
+  if (size > MAX_MESSAGE_BYTES) {
+    sendToAgent(agentId, { id: message?.id, error: `request too large (${size} bytes, and the limit is ${MAX_MESSAGE_BYTES})` });
+    return;
+  }
+  sendToExtension(forwarded);
 }
 
 function acceptAgent(socket) {
@@ -69,6 +87,7 @@ function acceptAgent(socket) {
       if (line) handleAgentLine(agentId, line);
       newline = buffered.indexOf("\n");
     }
+    if (buffered.length > MAX_LINE_LENGTH) socket.destroy();
   });
   socket.on("close", () => {
     agentSockets.delete(agentId);
