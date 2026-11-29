@@ -3,7 +3,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { BrokerClient } from "./broker-client.mjs";
-import { Browser } from "./browser.mjs";
+import { Browser, defaultGroupColor, GROUP_COLORS } from "./browser.mjs";
 import { Desktop } from "./desktop.mjs";
 
 const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
@@ -11,6 +11,18 @@ const DEFAULT_GROUP = process.env.AGENT_COMPUTER_USE_GROUP ?? "🤖 Agent task";
 
 const tabId = z.number().int().describe("Tab id returned by tab_open or tabs_list.");
 const ref = z.string().describe('Element reference from the latest snapshot, for example "e12".');
+
+// A tool is left out when its variable is set to 0 or false, which the user does to take a
+// power away from an agent that might be steered by a page it reads.
+export function toolAllowed(variable, env = process.env) {
+  return !["0", "false"].includes((env[variable] ?? "").trim().toLowerCase());
+}
+
+// Without evaluate, a javascript: address would be a way round it. Browsers ignore tabs and line
+// breaks inside an address, and leading control characters and spaces.
+export function isScriptUrl(url) {
+  return /^javascript:/i.test(url.replace(/[\t\n\r]/g, "").replace(/^[\u0000-\u0020]+/, ""));
+}
 
 function textResult(text) {
   return { content: [{ type: "text", text }] };
@@ -23,6 +35,10 @@ function errorResult(error) {
 export async function startMcpServer() {
   const browser = new Browser(new BrokerClient());
   const server = new McpServer({ name: "agent-computer-use", version });
+  const evaluateAllowed = toolAllowed("AGENT_COMPUTER_USE_ALLOW_EVALUATE");
+  const checkUrl = (url) => {
+    if (url && !evaluateAllowed && isScriptUrl(url)) throw new Error("javascript: addresses are not allowed here, because evaluate is turned off.");
+  };
 
   function tool(name, description, inputSchema, run) {
     server.registerTool(name, { description, inputSchema }, async (args) => {
@@ -44,20 +60,30 @@ export async function startMcpServer() {
 
   tool(
     "tab_open",
-    "Open a URL in a new background tab of the user's Chrome, inside a tab group named for your task. The user's focus, pointer and current tab are not touched. Use the same group title for every tab of one task. Returns the tab id that every other tool takes.",
+    "Open a URL in a new background tab of the user's Chrome, inside a tab group named for your task. The user's focus, pointer and current tab are not touched. Use the same group title for every tab of one task. The group gets a colour that stays the same for that title, so the user can tell tasks apart. Returns the tab id that every other tool takes.",
     {
       url: z.string().describe("Address to open, for example https://example.com."),
       group: z.string().optional().describe(`Short emoji-prefixed task name for the tab group, for example "🔎 Check pricing page". Defaults to "${DEFAULT_GROUP}".`),
+      color: z
+        .enum(GROUP_COLORS)
+        .optional()
+        .describe("Colour for the tab group. Leave it out to get the colour chosen for this group title, and to keep the colour of a group that already exists."),
     },
-    ({ url, group }) => browser.openTab({ url, group: group ?? DEFAULT_GROUP }),
+    ({ url, group, color }) => {
+      checkUrl(url);
+      const title = group ?? DEFAULT_GROUP;
+      return browser.openTab({ url, group: title, color, defaultColor: defaultGroupColor(title) });
+    },
   );
 
-  tool(
-    "tab_claim",
-    "Take control of a tab the user already has open. Only do this when the user asked you to work in that tab. The tab stays where it is.",
-    { tabId },
-    ({ tabId }) => browser.claimTab(tabId),
-  );
+  if (toolAllowed("AGENT_COMPUTER_USE_ALLOW_CLAIM")) {
+    tool(
+      "tab_claim",
+      "Take control of a tab the user already has open. Only do this when the user asked you to work in that tab. The tab stays where it is.",
+      { tabId },
+      ({ tabId }) => browser.claimTab(tabId),
+    );
+  }
 
   tool("tab_close", "Close a tab you control. Close your tabs when the task is done unless the user wants them kept.", { tabId }, ({ tabId }) =>
     browser.closeTab(tabId),
@@ -73,6 +99,7 @@ export async function startMcpServer() {
     },
     ({ tabId, url, action }) => {
       if (!url && !action) throw new Error("Give either url or action.");
+      checkUrl(url);
       return browser.navigate(tabId, { url, action });
     },
   );
@@ -148,12 +175,14 @@ export async function startMcpServer() {
     },
   );
 
-  tool(
-    "evaluate",
-    "Run a JavaScript expression in the page and return its JSON value. Promises are awaited.",
-    { tabId, expression: z.string() },
-    ({ tabId, expression }) => browser.evaluate(tabId, { expression }),
-  );
+  if (evaluateAllowed) {
+    tool(
+      "evaluate",
+      "Run a JavaScript expression in the page and return its JSON value. Promises are awaited.",
+      { tabId, expression: z.string() },
+      ({ tabId, expression }) => browser.evaluate(tabId, { expression }),
+    );
+  }
 
   tool(
     "console_messages",

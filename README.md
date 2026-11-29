@@ -82,18 +82,38 @@ flowchart LR
 
 - Chrome starts the native host when the extension loads. The host listens on a Unix socket that only your user account can open.
 - Each agent runs `agent-computer-use mcp`, which connects to that socket and exposes browser tools.
-- The extension opens agent tabs with `active: false`, puts them in a tab group named after the task, and forwards the agent's DevTools commands to those tabs through `chrome.debugger`.
+- The extension opens agent tabs with `active: false`, puts them in a coloured tab group named after the task, and forwards the agent's DevTools commands to those tabs through `chrome.debugger`.
 - Clicks and key presses go straight to the page as DevTools input events. Pages see real, trusted events, and your pointer stays where it is.
 - The extension detaches the debugger after two quiet minutes, so Chrome's "started debugging this browser" bar shows only while an agent is working. Dismissing that bar stops the agent on that tab.
 
 ![Agents read pages as an outline and act by reference](store/images/screenshot-2-page-outline.png)
+
+## Tab groups and colours
+
+Every tab an agent opens goes into a tab group named after its task, so you can see at a glance which tabs belong to an agent and which are yours. A group that already has that title in the window is reused. Otherwise a new one is made.
+
+- Each group title gets its own colour, worked out from the title, so the same task is always the same colour from one run to the next. Grey is not used, because it is what Chrome gives an uncoloured group.
+- `tab_open` takes an optional `color` (`grey`, `blue`, `red`, `yellow`, `green`, `pink`, `purple`, `cyan` or `orange`). It repaints the group if it already exists. Without it, an existing group keeps the colour it has.
+- `AGENT_COMPUTER_USE_GROUP` sets the title agents use when they do not give one. `AGENT_COMPUTER_USE_COLOR` sets the colour of every new group, in place of the one worked out from the title.
+
+## Settings
+
+Set these in the `env` of the agent's MCP server entry. They are all optional.
+
+| Variable | What it does |
+|---|---|
+| `AGENT_COMPUTER_USE_GROUP` | The tab group title for tabs opened without a `group`. Defaults to `🤖 Agent task`. |
+| `AGENT_COMPUTER_USE_COLOR` | The colour of every new tab group, one of the colours above. Without it, the colour comes from the group title. |
+| `AGENT_COMPUTER_USE_ALLOW_CLAIM` | Set to `0` or `false` to leave out `tab_claim`. See [Security](#security). |
+| `AGENT_COMPUTER_USE_ALLOW_EVALUATE` | Set to `0` or `false` to leave out `evaluate`. See [Security](#security). |
+| `AGENT_COMPUTER_USE_HOME` | Where the host, extension, sockets and desktop helper live. Defaults to `~/.agent-computer-use`. |
 
 ## Tools
 
 | Tool | What it does |
 |---|---|
 | `tabs_list` | Lists every open tab with its id, title, URL and group, and whether you control it |
-| `tab_open` | Opens a URL in a new background tab inside a named tab group |
+| `tab_open` | Opens a URL in a new background tab inside a named, coloured tab group |
 | `tab_claim` | Takes control of a tab you already have open, for when you ask an agent to work in it |
 | `tab_close` | Closes a tab the agent controls |
 | `navigate` | Loads a URL, or goes back, forward or reloads, and waits for the page |
@@ -143,7 +163,9 @@ macOS grants Accessibility and Screen Recording to the app that starts the agent
 
 - Only this extension can start the native host: its manifest lists the extension's ID in `allowed_origins`.
 - The socket lives in `~/.agent-computer-use` with mode `600`, so only processes running as your user can connect. Any such process can use the tools, which is the same trust level as your user account.
-- An agent can only send commands to tabs it opened or claimed. `tab_claim` accepts any tab id, so tell your agents to claim a tab only when you ask.
+- An agent can only send commands to tabs it opened or claimed. `tab_claim` accepts any tab id, so tell your agents to claim a tab only when you ask. To take the tool away altogether, set `AGENT_COMPUTER_USE_ALLOW_CLAIM=0` (or `false`) in the MCP server's `env`. An agent that a web page has tricked then has no way to grab your signed-in tabs. It is on by default so existing setups keep working.
+- `AGENT_COMPUTER_USE_ALLOW_EVALUATE=0` (or `false`) leaves out the `evaluate` tool, so agents cannot run their own JavaScript in the pages of sites you are signed in to, where it could read or change your accounts. `tab_open` and `navigate` then also refuse `javascript:` addresses.
+- Those two settings change what one MCP server offers its agent. They do not stop another program running as your user from using the socket.
 - Agents can read and change everything in the tabs they control, including signed-in sessions. Keep that in mind before you point an agent at an account.
 - On macOS, agents can read and operate every app the user can, through the permissions of the app that runs them.
 - The extension's popup lists the tabs agents control and has a button to release them all.
