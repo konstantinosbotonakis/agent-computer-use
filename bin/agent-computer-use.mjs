@@ -12,6 +12,7 @@ import {
   INSTALLED_EXTENSION_DIR,
   INSTALLED_HOST_DIR,
   NATIVE_HOST_NAME,
+  stableNodePath,
   STATE_DIR,
 } from "../src/paths.mjs";
 
@@ -69,9 +70,12 @@ async function install(extraIds) {
   fs.rmSync(INSTALLED_EXTENSION_DIR, { recursive: true, force: true });
   fs.cpSync(EXTENSION_DIR, INSTALLED_EXTENSION_DIR, { recursive: true, filter: (source) => !source.endsWith(".DS_Store") });
 
-  // Chrome starts native hosts with a minimal environment, so the launcher names node by its full path.
+  // Chrome starts native hosts with a minimal environment, so the launcher names node by its full
+  // path. Homebrew's own folder for the running version is gone after the next brew upgrade, so
+  // the path is the stable one, such as /opt/homebrew/bin/node, when there is one.
+  const nodePath = stableNodePath();
   const hostScript = path.join(INSTALLED_HOST_DIR, "native-host.mjs");
-  fs.writeFileSync(HOST_LAUNCHER, `#!/bin/sh\nexec "${process.execPath}" "${hostScript}"\n`, { mode: 0o755 });
+  fs.writeFileSync(HOST_LAUNCHER, `#!/bin/sh\nexec "${nodePath}" "${hostScript}"\n`, { mode: 0o755 });
   const directories = nativeHostDirectories();
   if (directories.length === 0) throw new Error("No Chrome, Chromium, Brave or Edge profile folder was found.");
   for (const directory of directories) {
@@ -97,7 +101,7 @@ async function install(extraIds) {
   }
   const mcpCommand = RUNS_FROM_NPM
     ? `command: npx\n   args:    ["-y", "${PACKAGE.name}", "mcp"]`
-    : `command: ${process.execPath}\n   args:    ["${CLI_SCRIPT}", "mcp"]`;
+    : `command: ${nodePath}\n   args:    ["${CLI_SCRIPT}", "mcp"]`;
   console.log(`
 Next steps:
 1. Open chrome://extensions, turn on Developer mode, click "Load unpacked" and choose:
