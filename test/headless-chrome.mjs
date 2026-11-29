@@ -100,6 +100,11 @@ export class ChromeFixture {
     });
   }
 
+  // Sends a DevTools command to one of the tabs, for example to change its device pixel ratio.
+  sendToTab(tabId, method, params) {
+    return this.send(method, params, this.#tabs.get(tabId));
+  }
+
   // Opens a blank tab and returns its id, which stands in for a Chrome tab id.
   async newTab() {
     const { targetId } = await this.send("Target.createTarget", { url: "about:blank" });

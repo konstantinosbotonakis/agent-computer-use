@@ -361,6 +361,10 @@ export function scrollPage({ pixels }) {
   return { scrollY: Math.round(window.scrollY), pageHeight: document.documentElement.scrollHeight, viewportHeight: window.innerHeight };
 }
 
+export function deviceScale() {
+  return { ratio: window.devicePixelRatio || 1 };
+}
+
 export function describePage() {
   return { title: document.title, url: location.href };
 }

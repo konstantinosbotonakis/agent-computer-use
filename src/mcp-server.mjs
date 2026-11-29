@@ -206,7 +206,7 @@ export async function startMcpServer() {
     {
       tabId,
       fullPage: z.boolean().optional(),
-      format: z.enum(["png", "jpeg"]).optional().describe("jpeg is smaller. Defaults to png."),
+      format: z.enum(["png", "jpeg"]).optional().describe("jpeg is smaller. Defaults to png, or to jpeg for fullPage. A full page is scaled down to at most 8000 pixels on its longest side."),
     },
     async ({ tabId, fullPage, format }) => {
       const { data, mimeType } = await browser.screenshot(tabId, { fullPage, format });

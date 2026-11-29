@@ -1,13 +1,16 @@
 import crypto from "node:crypto";
 import { describeHost } from "./hosts.mjs";
 import { parseKeyCombo } from "./keys.mjs";
-import { describePage, focusElement, locateElement, pageHasText, scrollPage, selectOptions, snapshotPage } from "./page-scripts.mjs";
+import { describePage, deviceScale, focusElement, locateElement, pageHasText, scrollPage, selectOptions, snapshotPage } from "./page-scripts.mjs";
 
 const SNAPSHOT_MAX_LENGTH = 40_000;
 const CONSOLE_LIMIT = 500;
 const NETWORK_LIMIT = 300;
 const LOAD_TIMEOUT_MS = 30_000;
 const ISOLATED_WORLD_NAME = "agent-computer-use";
+// A full page screenshot is scaled down so that neither side is more than this many device pixels.
+// Longer pages would make an image that is huge to send and too big for the agent to use.
+const MAX_SCREENSHOT_SIDE = 8000;
 
 // The colours Chrome offers for a tab group.
 export const GROUP_COLORS = ["grey", "blue", "red", "yellow", "green", "pink", "purple", "cyan", "orange"];
@@ -513,13 +516,17 @@ export class Browser {
     return `Scrolled to ${position.scrollY} of ${position.pageHeight} pixels (viewport ${position.viewportHeight}).`;
   }
 
-  async screenshot(tabId, { fullPage = false, format = "png" }) {
+  // A full page screenshot is a jpeg unless png is asked for, because a long page is far smaller as a jpeg.
+  async screenshot(tabId, { fullPage = false, format = fullPage ? "jpeg" : "png" }) {
     await this.#ready(tabId);
     const options = { format, captureBeyondViewport: fullPage };
     if (format === "jpeg") options.quality = 80;
     if (fullPage) {
       const { cssContentSize } = await this.cdp(tabId, "Page.getLayoutMetrics");
-      options.clip = { x: 0, y: 0, width: cssContentSize.width, height: cssContentSize.height, scale: 1 };
+      const { ratio } = await this.#runInPage(tabId, deviceScale);
+      const longestSide = Math.max(cssContentSize.width, cssContentSize.height) * ratio;
+      const scale = Math.min(1, MAX_SCREENSHOT_SIDE / longestSide);
+      options.clip = { x: 0, y: 0, width: cssContentSize.width, height: cssContentSize.height, scale };
     }
     const { data } = await this.cdp(tabId, "Page.captureScreenshot", options, 20_000);
     return { data, mimeType: `image/${format}` };
