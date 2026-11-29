@@ -104,15 +104,29 @@ test("the installed host writes to stdout only through native messaging", () => 
 });
 
 test("every file the extension manifest and its pages refer to exists", () => {
-  const referenced = manifestFiles(readJson("extension/manifest.json"));
-  for (const page of referenced.filter((file) => file.endsWith(".html"))) {
+  const extension = path.join(ROOT, "extension");
+  // Chrome can only load files inside the extension, so a path that leads out of it is broken even
+  // when the repository has a file there.
+  const check = (file, from) => {
+    const resolved = path.resolve(extension, file);
+    const relative = path.relative(extension, resolved);
+    assert.ok(relative && !relative.startsWith("..") && !path.isAbsolute(relative), `${from} refers to ${file}, which is outside the extension`);
+    assert.ok(fs.existsSync(resolved), `${from} refers to extension/${file}, which is missing`);
+    return relative.split(path.sep).join("/");
+  };
+  const files = manifestFiles(readJson("extension/manifest.json")).map((file) => check(file, "manifest.json"));
+  assert.ok(files.length > 0);
+  // Pages can link to other pages. A for...of loop over the array also visits the pages pushed
+  // while it runs, so every page found is scanned, each one once.
+  const pages = files.filter((file) => file.endsWith(".html"));
+  for (const page of pages) {
     for (const match of read(`extension/${page}`).matchAll(HTML_REFERENCE)) {
       const reference = (match[1] ?? match[2] ?? match[3]).split(/[?#]/)[0];
-      if (reference && !HAS_SCHEME.test(reference) && !reference.startsWith("//")) referenced.push(path.posix.join(path.posix.dirname(page), reference));
+      if (!reference || HAS_SCHEME.test(reference) || reference.startsWith("//")) continue;
+      const file = check(path.posix.join(path.posix.dirname(page), reference), page);
+      if (file.endsWith(".html") && !pages.includes(file)) pages.push(file);
     }
   }
-  assert.ok(referenced.length > 0);
-  for (const file of referenced) assert.ok(fs.existsSync(path.join(ROOT, "extension", file)), `extension/${file} is referenced but missing`);
 });
 
 test("the extension asks only for reviewed permissions, and the store listing justifies each one", () => {
