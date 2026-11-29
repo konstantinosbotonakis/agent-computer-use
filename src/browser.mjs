@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { parseKeyCombo } from "./keys.mjs";
 import { describePage, focusElement, locateElement, readPageText, scrollPage, selectOptions, snapshotPage } from "./page-scripts.mjs";
 
@@ -6,6 +7,27 @@ const CONSOLE_LIMIT = 500;
 const NETWORK_LIMIT = 300;
 const LOAD_TIMEOUT_MS = 30_000;
 const ISOLATED_WORLD_NAME = "agent-computer-use";
+
+// The colours Chrome offers for a tab group.
+export const GROUP_COLORS = ["grey", "blue", "red", "yellow", "green", "pink", "purple", "cyan", "orange"];
+
+// The same group title always gets the same colour, so a task is easy to spot between runs.
+// Grey is left out because it is what Chrome gives a group with no colour.
+export function groupColor(title) {
+  const colors = GROUP_COLORS.filter((color) => color !== "grey");
+  return colors[crypto.createHash("sha256").update(title).digest()[0] % colors.length];
+}
+
+// AGENT_COMPUTER_USE_COLOR sets the colour of new groups for every task. Without it, the colour
+// comes from the title.
+export function defaultGroupColor(title, env = process.env) {
+  const chosen = env.AGENT_COMPUTER_USE_COLOR?.trim().toLowerCase();
+  if (!chosen) return groupColor(title);
+  if (!GROUP_COLORS.includes(chosen)) {
+    throw new Error(`AGENT_COMPUTER_USE_COLOR must be one of ${GROUP_COLORS.join(", ")}, not "${env.AGENT_COMPUTER_USE_COLOR}".`);
+  }
+  return chosen;
+}
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -263,8 +285,9 @@ export class Browser {
     return this.#broker.request("tabs.list");
   }
 
-  async openTab({ url, group }) {
-    const { tabId } = await this.#broker.request("tabs.open", { url, group });
+  // color repaints the group when it already exists. defaultColor only colours a new group.
+  async openTab({ url, group, color, defaultColor }) {
+    const { tabId } = await this.#broker.request("tabs.open", { url, group, color, defaultColor });
     await this.#ready(tabId);
     if (url && url !== "about:blank") await this.#waitForDocument(tabId, { leaveBlank: true });
     return this.#summary(tabId, `Opened tab ${tabId} in the background, in the tab group "${group}".`);

@@ -4,7 +4,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { Desktop, ensureHelper } from "../src/desktop.mjs";
+import { Desktop, ensureHelper, stopKeepAwake } from "../src/desktop.mjs";
 import {
   BROKER_SOCKET,
   EXTENSION_ID,
@@ -12,6 +12,7 @@ import {
   INSTALLED_EXTENSION_DIR,
   INSTALLED_HOST_DIR,
   NATIVE_HOST_NAME,
+  stableNodePath,
   STATE_DIR,
 } from "../src/paths.mjs";
 import { deleteKey, readDefaultValue, setDefaultValue } from "../src/windows-registry.mjs";
@@ -97,10 +98,13 @@ async function install(extraIds) {
   fs.rmSync(INSTALLED_EXTENSION_DIR, { recursive: true, force: true });
   fs.cpSync(EXTENSION_DIR, INSTALLED_EXTENSION_DIR, { recursive: true, filter: (source) => !source.endsWith(".DS_Store") });
 
-  // Chrome starts native hosts with a minimal environment, so the launcher names node by its full path.
+  // Chrome starts native hosts with a minimal environment, so the launcher names node by its full
+  // path. Homebrew's own folder for the running version is gone after the next brew upgrade, so
+  // the path is the stable one, such as /opt/homebrew/bin/node, when there is one.
+  const nodePath = stableNodePath();
   const hostScript = path.join(INSTALLED_HOST_DIR, "native-host.mjs");
   if (IS_WINDOWS) {
-    fs.writeFileSync(HOST_LAUNCHER, `@echo off\r\n"${process.execPath}" "${hostScript}" %*\r\n`);
+    fs.writeFileSync(HOST_LAUNCHER, `@echo off\r\n"${nodePath}" "${hostScript}" %*\r\n`);
     const browsers = installedWindowsBrowsers();
     if (browsers.length === 0) throw new Error("No Chrome, Chromium, Brave or Edge profile folder was found.");
     fs.writeFileSync(WINDOWS_MANIFEST, JSON.stringify(hostManifest(WINDOWS_MANIFEST, extraIds), null, 2) + "\n");
@@ -109,7 +113,7 @@ async function install(extraIds) {
       console.log(`Registered the native host for ${browser.name} (${browser.key})`);
     }
   } else {
-    fs.writeFileSync(HOST_LAUNCHER, `#!/bin/sh\nexec "${process.execPath}" "${hostScript}"\n`, { mode: 0o755 });
+    fs.writeFileSync(HOST_LAUNCHER, `#!/bin/sh\nexec "${nodePath}" "${hostScript}"\n`, { mode: 0o755 });
     const directories = nativeHostDirectories();
     if (directories.length === 0) throw new Error("No Chrome, Chromium, Brave or Edge profile folder was found.");
     for (const directory of directories) {
@@ -133,8 +137,8 @@ async function install(extraIds) {
       ? `command: cmd\n   args:    ["/c", "npx", "-y", "${PACKAGE.name}", "mcp"]`
       : `command: npx\n   args:    ["-y", "${PACKAGE.name}", "mcp"]`
     : IS_WINDOWS
-      ? `command: ${process.execPath}\n   args:    [${JSON.stringify(CLI_SCRIPT)}, "mcp"]`
-      : `command: ${process.execPath}\n   args:    ["${CLI_SCRIPT}", "mcp"]`;
+      ? `command: ${nodePath}\n   args:    [${JSON.stringify(CLI_SCRIPT)}, "mcp"]`
+      : `command: ${nodePath}\n   args:    ["${CLI_SCRIPT}", "mcp"]`;
   console.log(`
 Next steps:
 1. Open chrome://extensions, turn on Developer mode, click "Load unpacked" and choose:
@@ -146,6 +150,8 @@ Next steps:
 }
 
 async function uninstall() {
+  // Keep-awake is a launchd job that outlives the agent, so uninstalling has to stop it.
+  if (process.platform === "darwin") await stopKeepAwake();
   if (IS_WINDOWS) {
     // Every browser's key, in case a browser was removed since install.
     for (const browser of WINDOWS_BROWSERS) await deleteKey(browser.key);
@@ -191,6 +197,7 @@ async function doctor() {
     healthy &&= ok;
     console.log(`${ok ? "ok  " : "FAIL"} ${message}`);
   };
+  const note = (level, message) => console.log(`${level} ${message}`);
   if (IS_WINDOWS) {
     const registered = [];
     for (const browser of WINDOWS_BROWSERS) {
@@ -215,14 +222,20 @@ async function doctor() {
   } catch (error) {
     report(false, `extension not reachable (${error.code ?? error.message}). Check that Chrome is running and the extension is loaded and enabled.`);
   }
+  // Desktop control is optional, so these lines never make doctor fail.
   if (process.platform === "darwin") {
     try {
       const status = JSON.parse(await new Desktop().status());
-      report(true, "desktop helper built");
+      note("info", "desktop helper built");
       // Permissions belong to the app that starts the process, so this checks the terminal running doctor.
-      report(status.accessibility, status.accessibility ? "Accessibility allowed for this terminal" : "Accessibility not allowed for this terminal: allow the app that runs your agent in System Settings > Privacy & Security > Accessibility");
+      note(
+        status.accessibility ? "info" : "warn",
+        status.accessibility
+          ? "Accessibility allowed for this terminal"
+          : "Accessibility not allowed for this terminal: to use the Mac app tools, allow the app that runs your agent in System Settings > Privacy & Security > Accessibility",
+      );
     } catch (error) {
-      report(false, `desktop tools unavailable: ${error.message}`);
+      note("warn", `Mac app tools unavailable: ${error.message}`);
     }
   }
   process.exitCode = healthy ? 0 : 1;
