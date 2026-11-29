@@ -14,7 +14,7 @@
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
-import { createMessageReader, encodeMessage } from "./native-messaging.mjs";
+import { createLineReader, createMessageReader, encodeMessage } from "./native-messaging.mjs";
 import { HOSTS_DIR, hostSocketPath, STATE_DIR } from "./paths.mjs";
 
 // Chrome closes its connection to a native host that sends it a message of more than 1 MB, which
@@ -76,19 +76,16 @@ function handleAgentLine(agentId, line) {
 function acceptAgent(socket) {
   const agentId = nextAgentId++;
   agentSockets.set(agentId, socket);
-  let buffered = "";
   socket.setEncoding("utf8");
-  socket.on("data", (chunk) => {
-    buffered += chunk;
-    let newline = buffered.indexOf("\n");
-    while (newline >= 0) {
-      const line = buffered.slice(0, newline).trim();
-      buffered = buffered.slice(newline + 1);
-      if (line) handleAgentLine(agentId, line);
-      newline = buffered.indexOf("\n");
-    }
-    if (buffered.length > MAX_LINE_LENGTH) socket.destroy();
-  });
+  socket.on(
+    "data",
+    createLineReader(
+      (line) => {
+        if (line.trim()) handleAgentLine(agentId, line.trim());
+      },
+      { maxLength: MAX_LINE_LENGTH, onOverflow: () => socket.destroy() },
+    ),
+  );
   socket.on("close", () => {
     agentSockets.delete(agentId);
     sendToExtension({ agent: agentId, op: "agent.disconnected" });

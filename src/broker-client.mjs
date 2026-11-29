@@ -1,4 +1,5 @@
 import net from "node:net";
+import { createLineReader } from "./native-messaging.mjs";
 import { describeHost, discoverHosts, hostKey, NOT_REACHABLE, pickHost } from "./hosts.mjs";
 
 // Talks to one native host over its Unix socket. On first use it picks the browser profile to
@@ -160,7 +161,6 @@ export class BrokerClient {
     const host = this.#pick(hosts);
     return new Promise((resolve, reject) => {
       const socket = net.createConnection(host.socketPath);
-      let buffered = "";
       socket.setEncoding("utf8");
       socket.once("connect", () => {
         this.#socket = socket;
@@ -168,16 +168,12 @@ export class BrokerClient {
         this.#pin(host, socket, hosts);
         resolve(socket);
       });
-      socket.on("data", (chunk) => {
-        buffered += chunk;
-        let newline = buffered.indexOf("\n");
-        while (newline >= 0) {
-          const line = buffered.slice(0, newline);
-          buffered = buffered.slice(newline + 1);
+      socket.on(
+        "data",
+        createLineReader((line) => {
           if (line.trim()) this.#handleMessage(JSON.parse(line));
-          newline = buffered.indexOf("\n");
-        }
-      });
+        }),
+      );
       socket.on("error", (error) => reject(new Error(`${NOT_REACHABLE} (${error.code ?? error.message})`)));
       socket.on("close", () => this.#handleClose(socket));
     });
