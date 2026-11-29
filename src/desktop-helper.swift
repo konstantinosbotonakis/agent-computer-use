@@ -1,6 +1,8 @@
 // Reads and operates macOS apps through the Accessibility API, which keeps working while the
-// screen is locked. The MCP server compiles this file on first use and runs it once per command:
-//   desktop-helper <command> '<json arguments>'
+// screen is locked. The MCP server compiles this file on first use and runs it once per command,
+// sending the JSON arguments on stdin so that typed text never appears in a process list:
+//   echo '<json arguments>' | desktop-helper <command>
+// The arguments can also be the second argument, which is handy for trying a command by hand.
 // It prints one JSON object: {"result": ...} or {"error": "..."}.
 import AppKit
 import ApplicationServices
@@ -74,28 +76,62 @@ func findApp(_ query: String) throws -> NSRunningApplication {
   throw HelperError(message: "No running app matches \"\(query)\". Use desktop_apps to list running apps, or desktop_open to start one.")
 }
 
+// The role and label of an element as the snapshot shows them: the role without its AX prefix,
+// and the title, or the description when there is no title.
+func roleAndLabel(_ element: AXUIElement) -> (role: String, label: String?) {
+  let role = (stringAttribute(element, kAXRoleAttribute) ?? "Unknown").replacingOccurrences(of: "AX", with: "")
+  return (role, stringAttribute(element, kAXTitleAttribute) ?? stringAttribute(element, kAXDescriptionAttribute))
+}
+
+// The role and label in words, for results and errors: Button "Save".
+func named(_ element: AXUIElement) -> String {
+  let (role, label) = roleAndLabel(element)
+  guard let label = label else { return role }
+  return "\(role) \"\(oneLine(label))\""
+}
+
+// A short fingerprint of an element's role and label, kept in its reference. It is FNV-1a, because
+// Swift's own hash values change on every run and the fingerprint has to match in a later process.
+func fingerprint(role: String, label: String?) -> String {
+  var hash: UInt32 = 2166136261
+  for byte in "\(role)\u{0}\(label ?? "")".utf8 { hash = (hash ^ UInt32(byte)) &* 16777619 }
+  return String(format: "%06x", hash & 0xffffff)
+}
+
+func fingerprint(_ element: AXUIElement) -> String {
+  let (role, label) = roleAndLabel(element)
+  return fingerprint(role: role, label: label)
+}
+
 func staleReference(_ ref: String) -> HelperError {
   return HelperError(message: "Reference \"\(ref)\" does not exist any more. Take a new desktop_snapshot.")
 }
 
-// A reference is a path of child indexes from a window ("w0.3.1") or from the menu bar ("m.2.0").
+// A reference is a path of child indexes from a window ("w0.3.1") or from the menu bar ("m.2.0"),
+// then "~" and the fingerprint of the element's role and label ("w0.3.1~a1b2c3"). When the window
+// changes between the snapshot and the action, the path can lead to a different control. The
+// fingerprint catches that. References without one are still accepted, but cannot be checked.
 func resolve(_ app: AXUIElement, _ ref: String) throws -> AXUIElement {
-  var parts = ref.split(separator: ".").map(String.init)
+  let pieces = ref.split(separator: "~", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+  var parts = (pieces.first ?? "").split(separator: ".").map(String.init)
   guard let head = parts.first else { throw staleReference(ref) }
   parts.removeFirst()
   var element: AXUIElement
   let appWindows = windows(app)
   if head == "m", let menuBar = attribute(app, kAXMenuBarAttribute) {
     element = menuBar as! AXUIElement
-  } else if head.hasPrefix("w"), let index = Int(head.dropFirst()), index < appWindows.count {
+  } else if head.hasPrefix("w"), let index = Int(head.dropFirst()), index >= 0, index < appWindows.count {
     element = appWindows[index]
   } else {
     throw staleReference(ref)
   }
   for part in parts {
     let list = children(element)
-    guard let index = Int(part), index < list.count else { throw staleReference(ref) }
+    guard let index = Int(part), index >= 0, index < list.count else { throw staleReference(ref) }
     element = list[index]
+  }
+  if pieces.count > 1 && pieces[1] != fingerprint(element) {
+    throw HelperError(message: "Reference \"\(ref)\" now points at \(named(element)), which is not the element in your snapshot: the element changed. Take a new desktop_snapshot.")
   }
   return element
 }
@@ -103,8 +139,8 @@ func resolve(_ app: AXUIElement, _ ref: String) throws -> AXUIElement {
 func describe(_ element: AXUIElement, ref: String, depth: Int, into lines: inout [String], count: inout Int) {
   if count >= maxNodes { return }
   count += 1
-  let role = (stringAttribute(element, kAXRoleAttribute) ?? "Unknown").replacingOccurrences(of: "AX", with: "")
-  let label = (stringAttribute(element, kAXTitleAttribute) ?? stringAttribute(element, kAXDescriptionAttribute)).map(oneLine)
+  let (role, rawLabel) = roleAndLabel(element)
+  let label = rawLabel.map(oneLine)
   var value = stringAttribute(element, kAXValueAttribute).map(oneLine)
   if let text = value, text.count > maxValueLength { value = String(text.prefix(maxValueLength)) + "…" }
   let hidden: Set<String> = ["AXScrollToVisible", "AXShowDefaultUI", "AXShowAlternateUI", "AXCancel", "AXPick"]
@@ -119,7 +155,8 @@ func describe(_ element: AXUIElement, ref: String, depth: Int, into lines: inout
     if (attribute(element, kAXEnabledAttribute) as? Bool) == false { line += " disabled" }
     if (attribute(element, kAXFocusedAttribute) as? Bool) == true { line += " focused" }
     if !actions.isEmpty { line += " actions=" + actions.map(displayName).joined(separator: ",") }
-    lines.append(line + " [ref=\(ref)]")
+    // The role and label were read above, and every read of an element is a call into the app.
+    lines.append(line + " [ref=\(ref)~\(fingerprint(role: role, label: rawLabel))]")
   }
   for (index, child) in children(element).enumerated() {
     describe(child, ref: "\(ref).\(index)", depth: skip ? depth : depth + 1, into: &lines, count: &count)
@@ -169,11 +206,11 @@ func perform(_ args: [String: Any]) throws -> String {
   // Matches the names shown in the snapshot, with or without the AX prefix.
   guard let action = available.first(where: { $0 == requested || displayName($0).lowercased() == requested.lowercased() }) else {
     let offered = available.map(displayName).joined(separator: ", ")
-    throw HelperError(message: "\(ref) has no \(requested) action. It offers: \(offered.isEmpty ? "none" : offered).")
+    throw HelperError(message: "\(named(element)) (\(ref)) has no \(requested) action. It offers: \(offered.isEmpty ? "none" : offered).")
   }
   let result = AXUIElementPerformAction(element, action as CFString)
-  guard result == .success else { throw HelperError(message: "\(requested) on \(ref) failed (AXError \(result.rawValue)).") }
-  return "Performed \(requested) on \(ref)."
+  guard result == .success else { throw HelperError(message: "\(requested) on \(named(element)) (\(ref)) failed (AXError \(result.rawValue)).") }
+  return "Performed \(requested) on \(named(element)) (\(ref))."
 }
 
 // Commands that act on the selection are disabled while their app is in the background.
@@ -190,8 +227,8 @@ func setValue(_ args: [String: Any]) throws -> String {
   let element = try resolve(AXUIElementCreateApplication(app.processIdentifier), ref)
   AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
   let result = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, (args["value"] as? String ?? "") as CFString)
-  guard result == .success else { throw HelperError(message: "Setting the value of \(ref) failed (AXError \(result.rawValue)). The element may not be editable.") }
-  return "Set the value of \(ref)."
+  guard result == .success else { throw HelperError(message: "Setting the value of \(named(element)) (\(ref)) failed (AXError \(result.rawValue)). The element may not be editable.") }
+  return "Set the value of \(named(element)) (\(ref))."
 }
 
 // Presses a menu item by its titles, for example ["File", "New Window"], without opening the menu.
@@ -228,6 +265,7 @@ let keyCodes: [String: CGKeyCode] = [
   "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11, "q": 12, "w": 13, "e": 14,
   "r": 15, "y": 16, "t": 17, "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23, "9": 25, "7": 26, "8": 28, "0": 29,
   "o": 31, "u": 32, "i": 34, "p": 35, "l": 37, "j": 38, "k": 40, "n": 45, "m": 46,
+  "=": 24, "-": 27, "]": 30, "[": 33, "'": 39, ";": 41, "\\": 42, ",": 43, "/": 44, ".": 47, "`": 50,
   "f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96, "f6": 97, "f7": 98, "f8": 100, "f9": 101, "f10": 109, "f11": 103, "f12": 111,
 ]
 
@@ -268,7 +306,9 @@ func pressKey(_ args: [String: Any]) throws -> String {
   let app = try findApp(args["app"] as? String ?? "")
   let key = args["key"] as? String ?? ""
   let combo = key.lowercased().split(separator: "+").map(String.init)
-  guard let keyName = combo.last, let code = keyCodes[keyName] else {
+  // A single character needs no key code: a shortcut finds its menu item by the character, and a
+  // plain key is typed as text.
+  guard let keyName = combo.last, keyCodes[keyName] != nil || keyName.count == 1 else {
     throw HelperError(message: "Unknown key \"\(key)\". Use names like Enter, Escape, Tab, ArrowDown, F5 or Cmd+N.")
   }
   var flags = CGEventFlags()
@@ -288,14 +328,27 @@ func pressKey(_ args: [String: Any]) throws -> String {
   }
   try requireUnlockedForInput()
   let shortcut = !flags.intersection([.maskCommand, .maskControl, .maskAlternate]).isEmpty
-  if !shortcut, var character = keyCharacters[keyName] ?? (keyName.count == 1 ? keyName : nil) {
-    if flags.contains(.maskShift) { character = character.uppercased() }
-    postText(character, to: app.processIdentifier)
+  let shifted = flags.contains(.maskShift)
+  let isLetter = keyName.count == 1 && keyName.uppercased() != keyName
+  // Shift only changes the character of a letter. With any other key it has to stay a modifier on
+  // the key press, so that Shift+Tab is back-tab and Shift+1 is "!".
+  if !shortcut, !shifted || isLetter, let character = keyCharacters[keyName] ?? (keyName.count == 1 ? keyName : nil) {
+    postText(shifted ? character.uppercased() : character, to: app.processIdentifier)
     return "Pressed \(key) in \(app.localizedName ?? "the app")."
   }
+  guard let code = keyCodes[keyName] else {
+    throw HelperError(message: "\"\(key)\" cannot be pressed together with Cmd, Ctrl or Alt unless a menu item owns the shortcut. Use a key name like Enter, Tab or ArrowDown, or a letter, digit or punctuation mark such as , . / ; ' [ ] - = or `.")
+  }
+  // Shift+Tab sends the back-tab character, which is what apps look for.
+  var text = shortcut ? nil : keyCharacters[keyName]
+  if shifted && keyName == "tab" { text = "\u{19}" }
   for keyDown in [true, false] {
     let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: keyDown)!
     event.flags = flags
+    if let text = text {
+      let units = Array(text.utf16)
+      event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+    }
     event.postToPid(app.processIdentifier)
   }
   return "Pressed \(key) in \(app.localizedName ?? "the app")."
@@ -331,6 +384,15 @@ func windowIds(_ args: [String: Any]) throws -> [[String: Any]] {
     .map { ["id": $0[kCGWindowNumber as String] ?? 0, "title": $0[kCGWindowName as String] ?? ""] }
 }
 
+// Identifies a running app by name, bundle identifier or process id, for commands that start it again.
+func appInfo(_ args: [String: Any]) throws -> [String: Any] {
+  let app = try findApp(args["app"] as? String ?? "")
+  guard let url = app.bundleURL else { throw HelperError(message: "\(app.localizedName ?? "That process") is not an app that can be opened by name.") }
+  var info: [String: Any] = ["name": app.localizedName ?? "", "pid": app.processIdentifier, "path": url.path]
+  if let bundle = app.bundleIdentifier { info["bundleId"] = bundle }
+  return info
+}
+
 // Waits up to three seconds for the app to become the front app after it was asked to activate.
 func waitFront(_ args: [String: Any]) throws -> String {
   let app = try findApp(args["app"] as? String ?? "")
@@ -344,9 +406,16 @@ func waitFront(_ args: [String: Any]) throws -> String {
 
 let commandLine = CommandLine.arguments
 let command = commandLine.count > 1 ? commandLine[1] : ""
-let input = commandLine.count > 2 ? commandLine[2] : "{}"
+
+func readInput() -> Data {
+  if commandLine.count > 2 { return Data(commandLine[2].utf8) }
+  if isatty(STDIN_FILENO) != 0 { return Data("{}".utf8) }
+  let data = FileHandle.standardInput.readDataToEndOfFile()
+  return data.isEmpty ? Data("{}".utf8) : data
+}
+
 do {
-  guard let args = try JSONSerialization.jsonObject(with: input.data(using: .utf8)!) as? [String: Any] else {
+  guard let args = try JSONSerialization.jsonObject(with: readInput()) as? [String: Any] else {
     throw HelperError(message: "Arguments must be a JSON object.")
   }
   let result: Any
@@ -359,6 +428,7 @@ do {
   case "menu": result = try menu(args)
   case "press_key": result = try pressKey(args)
   case "type": result = try typeText(args)
+  case "find_app": result = try appInfo(args)
   case "windows": result = try windowIds(args)
   case "wait_front": result = try waitFront(args)
   default: throw HelperError(message: "Unknown command \"\(command)\".")

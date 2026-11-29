@@ -24,7 +24,7 @@ Then:
 
 1. Open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and choose `~/.agent-computer-use/extension`. This step goes away once the extension is listed on the Chrome Web Store.
 2. Add the MCP server to your agent (below).
-3. Check the setup with `npx @csltd/agent-computer-use doctor`. Every line should say `ok`.
+3. Check the setup with `npx @csltd/agent-computer-use doctor`. Every line should say `ok`. Lines that say `info` or `warn` are about the optional Mac app tools and do not make `doctor` fail.
 
 The extension cannot work on its own. Chrome only lets an extension talk to programs on your computer through a native messaging host, so the `install` step is always needed. A Chrome Web Store install has a different extension ID; register it with `npx @csltd/agent-computer-use install --extension-id <id>`.
 
@@ -129,9 +129,13 @@ On macOS the same MCP server also controls native apps through the Accessibility
 
 macOS keeps apps running behind the lock screen and answers Accessibility reads, but it does not deliver keyboard input and screen captures only show the lock screen. Actions and value changes use the same Accessibility calls as reads, but have not been tested on a locked screen yet. Turn on `desktop_keep_awake` before you leave the Mac so the screen does not lock in the first place.
 
+A reference such as `w0.3.1~a1b2c3` is the control's place in the window, plus a short code made from its role and label. If the window has changed since the snapshot and that place now holds a different control, the action fails with "the element changed" instead of pressing the wrong thing. Take a new `desktop_snapshot` and try again. Results name the control they acted on, for example `Performed Press on Button "Save"`.
+
+`app` can be a name, a bundle id (like `com.apple.TextEdit`, tried as a name too if it is not found) or a process id. `desktop_open` refuses an `app` or `url` that starts with `-`, and `desktop_focus` an `app`, so a value can never be read as an option of the `open` command. Arguments, including the text of `desktop_type`, reach the helper on stdin, so they do not show in a process list.
+
 The tools run a small Swift helper, `src/desktop-helper.swift`, which `install` or the first desktop tool call compiles into `~/.agent-computer-use/desktop`. Compiling needs the Xcode Command Line Tools (`xcode-select --install`).
 
-macOS grants Accessibility and Screen Recording to the app that starts the agent (Codex, Claude, T3 Code, Terminal and so on), and the helper inherits them. If `desktop_status` reports `accessibility: false`, allow that app in System Settings > Privacy & Security > Accessibility, and for screenshots under Screen Recording, then restart it.
+macOS grants Accessibility and Screen Recording to the app that starts the agent (Codex, Claude, T3 Code, Terminal and so on), and the helper inherits them. If `desktop_status` reports `accessibility: false`, allow that app in System Settings > Privacy & Security > Accessibility, and for screenshots under Screen Recording, then restart it. `desktop_screenshot` says so when Screen Recording is missing. `doctor` only notes missing desktop permissions and never fails because of them, since the Mac app tools are optional.
 
 ## Security
 

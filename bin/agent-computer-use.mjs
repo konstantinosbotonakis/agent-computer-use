@@ -4,7 +4,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { Desktop, ensureHelper } from "../src/desktop.mjs";
+import { Desktop, ensureHelper, stopKeepAwake } from "../src/desktop.mjs";
 import {
   BROKER_SOCKET,
   EXTENSION_ID,
@@ -108,7 +108,9 @@ Next steps:
 3. Check the setup: ${RUNS_FROM_NPM ? `npx ${PACKAGE.name} doctor` : `node ${CLI_SCRIPT} doctor`}`);
 }
 
-function uninstall() {
+async function uninstall() {
+  // Keep-awake is a launchd job that outlives the agent, so uninstalling has to stop it.
+  if (process.platform === "darwin") await stopKeepAwake();
   for (const directory of nativeHostDirectories()) {
     fs.rmSync(path.join(directory, `${NATIVE_HOST_NAME}.json`), { force: true });
   }
@@ -148,6 +150,7 @@ async function doctor() {
     healthy &&= ok;
     console.log(`${ok ? "ok  " : "FAIL"} ${message}`);
   };
+  const note = (level, message) => console.log(`${level} ${message}`);
   const manifests = nativeHostDirectories().filter((directory) => fs.existsSync(path.join(directory, `${NATIVE_HOST_NAME}.json`)));
   report(manifests.length > 0, manifests.length ? `native host registered for ${manifests.length} browser(s)` : "native host not registered: run agent-computer-use install");
   report(fs.existsSync(HOST_LAUNCHER), fs.existsSync(HOST_LAUNCHER) ? `host launcher at ${HOST_LAUNCHER}` : "host launcher missing: run agent-computer-use install");
@@ -163,14 +166,20 @@ async function doctor() {
   } catch (error) {
     report(false, `extension not reachable (${error.code ?? error.message}). Check that Chrome is running and the extension is loaded and enabled.`);
   }
+  // Desktop control is optional, so these lines never make doctor fail.
   if (process.platform === "darwin") {
     try {
       const status = JSON.parse(await new Desktop().status());
-      report(true, "desktop helper built");
+      note("info", "desktop helper built");
       // Permissions belong to the app that starts the process, so this checks the terminal running doctor.
-      report(status.accessibility, status.accessibility ? "Accessibility allowed for this terminal" : "Accessibility not allowed for this terminal: allow the app that runs your agent in System Settings > Privacy & Security > Accessibility");
+      note(
+        status.accessibility ? "info" : "warn",
+        status.accessibility
+          ? "Accessibility allowed for this terminal"
+          : "Accessibility not allowed for this terminal: to use the Mac app tools, allow the app that runs your agent in System Settings > Privacy & Security > Accessibility",
+      );
     } catch (error) {
-      report(false, `desktop tools unavailable: ${error.message}`);
+      note("warn", `Mac app tools unavailable: ${error.message}`);
     }
   }
   process.exitCode = healthy ? 0 : 1;
@@ -181,7 +190,7 @@ if (command === "install") {
   const extraIds = options.flatMap((option, index) => (option === "--extension-id" ? [options[index + 1]] : []));
   await install(extraIds);
 }
-else if (command === "uninstall") uninstall();
+else if (command === "uninstall") await uninstall();
 else if (command === "doctor") await doctor();
 else if (command === "mcp") await (await import("../src/mcp-server.mjs")).startMcpServer();
 else console.log("Usage: agent-computer-use <install [--extension-id <id>] | uninstall | doctor | mcp>");
