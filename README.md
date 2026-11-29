@@ -213,7 +213,7 @@ Running `install` from a checkout prints MCP settings that point at the checkout
 
 - The [test workflow](.github/workflows/test.yml) runs `npm test` on Linux, macOS and Windows for every pull request. On Windows the install test replaces `reg.exe` with a fake (`test/fixtures/fake-registry.mjs`), so it never writes to the real registry.
 - `npm run package:store` builds the Chrome Web Store upload in `dist/`.
-- To release, set the same version in `package.json`, `package-lock.json` and `extension/manifest.json` (`npm version <x.y.z> --no-git-tag-version` updates the first two), push to `main`, then publish a GitHub release tagged `v<x.y.z>`. The [publish workflow](.github/workflows/publish.yml) checks the versions, runs the tests on macOS and publishes to npm through trusted publishing.
+- To release, set the same version in `package.json`, `package-lock.json` and `extension/manifest.json` (`npm version <x.y.z> --no-git-tag-version` updates the first two), push to `main`, then publish a GitHub release tagged `v<x.y.z>` from `main`. The [publish workflow](.github/workflows/publish.yml) checks that the release commit is on `main` and that the versions match, runs the tests on macOS and publishes to npm through trusted publishing. Its actions are pinned to commit SHAs, so updating them is a deliberate change.
 - `node scripts/render-store-images.mjs` renders the store screenshots and promo tile in `store/images` from the HTML in `store/`.
 - [docs/chrome-web-store.md](docs/chrome-web-store.md) has the listing text, permission justifications and data disclosures.
 

@@ -16,9 +16,22 @@ jobs:
     # macOS, so the tests also build the desktop helper with swiftc.
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      # Actions are pinned to reviewed commits, because this job can publish to npm. Update them on purpose.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # The full history, so the next step can tell whether the release commit is on main.
+          fetch-depth: 0
 
-      - uses: actions/setup-node@v4
+      # A release made from another branch would publish code that was never merged.
+      - name: Check that the release commit is on main
+        run: |
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::Release $GITHUB_REF_NAME points at $GITHUB_SHA, which is not on main. Merge the change to main and release from there."
+            exit 1
+          fi
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
 
