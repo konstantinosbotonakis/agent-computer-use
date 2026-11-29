@@ -173,7 +173,11 @@ test("the npm package contains every runtime file and none of the development fo
     shell: windows,
     stdio: ["ignore", "pipe", "pipe"],
   });
-  const packed = new Set(JSON.parse(output)[0].files.map((file) => file.path));
+  // npm 11 prints a list with one entry per package. npm 12, which the publish workflow installs,
+  // prints an object keyed by package name.
+  const parsed = JSON.parse(output);
+  const [pack] = Array.isArray(parsed) ? parsed : Object.values(parsed);
+  const packed = new Set(pack.files.map((file) => file.path));
   const needed = ["package.json", "README.md", "PRIVACY.md", "LICENSE", ...filesIn("bin"), ...filesIn("src"), ...filesIn("extension")];
   for (const file of needed) assert.ok(packed.has(file), `${file} is missing from the npm package. Check "files" in package.json.`);
   for (const file of packed) assert.doesNotMatch(file, /^(test|scripts|store|docs|dist|\.github)\//, `${file} should not be published`);
