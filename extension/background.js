@@ -220,7 +220,14 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
 chrome.debugger.onDetach.addListener((source, reason) => {
   clearTimeout(detachTimers.get(source.tabId));
   detachTimers.delete(source.tabId);
-  // "canceled_by_user" means the user dismissed Chrome's debugging bar.
+  // "canceled_by_user" means the user dismissed Chrome's debugging bar to stop the agent. The tab
+  // stops being the agent's, so no later command attaches to it again. The user has to ask for
+  // the tab to be claimed again.
+  if (reason === "canceled_by_user") {
+    notifyOwner(source.tabId, "tab.released", { reason });
+    releaseTab(source.tabId);
+    return;
+  }
   notifyOwner(source.tabId, "tab.detached", { reason });
 });
 

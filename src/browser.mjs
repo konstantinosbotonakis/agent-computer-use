@@ -47,7 +47,6 @@ class TabState {
   mainFrameId = null;
   loading = false;
   dialog = null;
-  stoppedByUser = false;
   consoleMessages = [];
   networkRequests = new Map(); // request id -> summary
   loadWaiters = [];
@@ -58,6 +57,7 @@ export class Browser {
   #broker;
   #tabs = new Map(); // tab id -> TabState
   #owned = new Set(); // ids of the tabs this agent opened or claimed and still controls
+  #stopped = new Set(); // ids of the tabs the user stopped the agent on, until it claims them again
 
   constructor(broker) {
     this.#broker = broker;
@@ -73,18 +73,21 @@ export class Browser {
     if (event === "bridge.closed") {
       this.#tabs.clear();
       this.#owned.clear();
+      this.#stopped.clear();
       return;
     }
     if (event === "tab.closed" || event === "tab.released") {
       this.#tabs.delete(params.tabId);
       this.#owned.delete(params.tabId);
+      // "canceled_by_user" means the user dismissed Chrome's debugging bar to stop the agent.
+      if (event === "tab.released" && params.reason === "canceled_by_user") this.#stopped.add(params.tabId);
+      else this.#stopped.delete(params.tabId);
       return;
     }
     const state = this.#tabs.get(params.tabId);
     if (!state) return;
     if (event === "tab.detached") {
       state.worldContextId = null;
-      if (params.reason === "canceled_by_user") state.stoppedByUser = true;
     } else if (event === "cdp.event") {
       this.#handleDevToolsEvent(state, params.method, params.params);
     }
@@ -175,10 +178,10 @@ export class Browser {
 
   // Attaches the debugger if needed and turns on the event streams this class relies on.
   async #ready(tabId, { allowDialog = false } = {}) {
-    const state = this.#state(tabId);
-    if (state.stoppedByUser) {
-      throw new Error(`The user stopped agent control of tab ${tabId} by dismissing Chrome's debugging bar. Ask the user before continuing.`);
+    if (this.#stopped.has(tabId)) {
+      throw new Error(`The user stopped agent control of tab ${tabId} by dismissing Chrome's debugging bar. Ask the user before continuing. If they agree, take the tab back with tab_claim.`);
     }
+    const state = this.#state(tabId);
     const { fresh } = await this.#broker.request("tabs.attach", { tabId });
     if (fresh) {
       state.worldContextId = null;
@@ -325,6 +328,9 @@ export class Browser {
 
   async claimTab(tabId) {
     await this.#broker.request("tabs.claim", { tabId });
+    // Claiming is how the user lets the agent carry on after stopping it, so start afresh.
+    this.#stopped.delete(tabId);
+    this.#tabs.delete(tabId);
     this.#owned.add(tabId);
     await this.#ready(tabId);
     return this.#summary(tabId, `You now control tab ${tabId}. It stays in its current group and position.`);

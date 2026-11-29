@@ -88,7 +88,7 @@ flowchart LR
 - Each agent runs `agent-computer-use mcp`, which finds the hosts, picks a profile (see [Several browsers and profiles](#several-browsers-and-profiles)), connects to it and exposes browser tools.
 - The extension opens agent tabs with `active: false`, puts them in a coloured tab group named after the task, and forwards the agent's DevTools commands to those tabs through `chrome.debugger`.
 - Clicks and key presses go straight to the page as DevTools input events. Pages see real, trusted events, and your pointer stays where it is.
-- The extension detaches the debugger after two quiet minutes, so Chrome's "started debugging this browser" bar shows only while an agent is working. Dismissing that bar stops the agent on that tab.
+- The extension detaches the debugger after two quiet minutes, so Chrome's "started debugging this browser" bar shows only while an agent is working. Dismissing that bar stops the agent on that tab: the tab is released, and nothing re-attaches to it until you ask the agent to claim it again with `tab_claim`.
 
 ![Agents read pages as an outline and act by reference](store/images/screenshot-2-page-outline.png)
 

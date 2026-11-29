@@ -1,112 +1,6 @@
 import assert from "node:assert/strict";
-import fs from "node:fs";
 import { test } from "node:test";
-import vm from "node:vm";
-import { fileURLToPath } from "node:url";
-
-const BACKGROUND = fileURLToPath(new URL("../extension/background.js", import.meta.url));
-const MANIFEST = JSON.parse(fs.readFileSync(fileURLToPath(new URL("../extension/manifest.json", import.meta.url)), "utf8"));
-
-// Runs extension/background.js against a small fake of the chrome.* API, and plays the native
-// host: send() delivers a request and resolves with the extension's answer.
-function loadExtension({ windows = [], email = "me@example.com", identityFails = false, brands, userAgent = "Mozilla/5.0 Chrome/130", brave } = {}) {
-  const calls = [];
-  // Objects made inside the extension's context have another Object prototype, so copy them.
-  const record = (...call) => calls.push(JSON.parse(JSON.stringify(call)));
-  const listeners = {};
-  const hostMessages = [];
-  const state = { windows: [...windows], tabs: [], groups: [], nextId: 100 };
-  const event = (name) => ({ addListener: (listener) => (listeners[name] = listener) });
-  const pending = new Map();
-  const port = {
-    onMessage: event("host.message"),
-    onDisconnect: event("host.disconnect"),
-    postMessage: (message) => {
-      hostMessages.push(message);
-      pending.get(message.id)?.(message);
-    },
-  };
-  const chrome = {
-    runtime: {
-      connectNative: () => port,
-      getManifest: () => MANIFEST,
-      onStartup: event("startup"),
-      onInstalled: event("installed"),
-      onMessage: event("popup"),
-    },
-    identity: {
-      getProfileUserInfo: async (options) => {
-        record("identity.getProfileUserInfo", options);
-        if (identityFails) throw new Error("no identity permission");
-        return { email, id: "1" };
-      },
-    },
-    debugger: { onEvent: event("debugger.event"), onDetach: event("debugger.detach") },
-    windows: {
-      WINDOW_ID_NONE: -1,
-      onFocusChanged: event("windows.focus"),
-      getLastFocused: async (options) => {
-        record("windows.getLastFocused", options);
-        const found = [...state.windows].reverse().find((window) => window.type === "normal");
-        if (!found) throw new Error("No last-focused window");
-        return found;
-      },
-      get: async (id) => {
-        const found = state.windows.find((window) => window.id === id);
-        if (!found) throw new Error("No window with id " + id);
-        return found;
-      },
-      create: async (options) => {
-        record("windows.create", options);
-        const window = { id: state.nextId++, type: "normal", focused: false };
-        const tab = { id: state.nextId++, windowId: window.id, url: options.url };
-        state.windows.push(window);
-        state.tabs.push(tab);
-        return { ...window, tabs: [tab] };
-      },
-    },
-    tabs: {
-      onRemoved: event("tabs.removed"),
-      create: async (options) => {
-        record("tabs.create", options);
-        const tab = { id: state.nextId++, windowId: options.windowId, url: options.url };
-        state.tabs.push(tab);
-        return tab;
-      },
-      group: async ({ groupId, tabIds, createProperties }) => {
-        const id = groupId ?? state.nextId++;
-        if (groupId === undefined) state.groups.push({ id, windowId: createProperties.windowId, title: "", color: "grey" });
-        record("tabs.group", { groupId: id, tabIds });
-        return id;
-      },
-    },
-    tabGroups: {
-      query: async ({ windowId, title }) => state.groups.filter((group) => group.windowId === windowId && group.title === title),
-      update: async (id, properties) => {
-        record("tabGroups.update", id, properties);
-        Object.assign(
-          state.groups.find((group) => group.id === id),
-          properties,
-        );
-      },
-    },
-  };
-  const navigator = { userAgent, userAgentData: brands ? { brands: brands.map((brand) => ({ brand })) } : undefined, brave };
-  vm.runInNewContext(fs.readFileSync(BACKGROUND, "utf8"), { chrome, navigator, console, setTimeout, clearTimeout, Date }, { filename: BACKGROUND });
-
-  let nextId = 1;
-  return {
-    state,
-    calls,
-    listeners,
-    send: (op, params = {}) =>
-      new Promise((resolve) => {
-        const id = nextId++;
-        pending.set(id, resolve);
-        listeners["host.message"]({ agent: 1, id, op, params });
-      }),
-  };
-}
+import { loadExtension, MANIFEST } from "./extension-harness.mjs";
 
 const normalWindow = (id, extra = {}) => ({ id, type: "normal", focused: true, ...extra });
 const settle = () => new Promise((resolve) => setImmediate(resolve));
@@ -224,4 +118,57 @@ test("a group that already exists is reused and keeps its colour unless the agen
   await extension.send("tabs.open", { url: "about:blank", group: "Task", color: "orange", defaultColor: "pink" });
   assert.equal(extension.state.groups.length, 1);
   assert.equal(group.color, "orange", "an explicit colour repaints it");
+});
+
+// An agent that has opened a tab and attached the debugger to it.
+async function attachedTab(extension, agent = 1) {
+  const { result } = await extension.send("tabs.open", { url: "https://example.com" }, agent);
+  await extension.send("tabs.attach", { tabId: result.tabId }, agent);
+  return result.tabId;
+}
+
+const attachCalls = (extension) => extension.calls.filter(([name]) => name === "debugger.attach").length;
+
+test("when the user dismisses the debugging bar, the tab is released and nothing attaches to it again", async () => {
+  const extension = loadExtension({ windows: [normalWindow(1)] });
+  const tabId = await attachedTab(extension);
+  assert.equal(attachCalls(extension), 1);
+
+  extension.fire.detach(tabId, "canceled_by_user");
+  const released = extension.hostMessages.find((message) => message.event === "tab.released");
+  assert.deepEqual(released, { agent: 1, event: "tab.released", params: { reason: "canceled_by_user", tabId } });
+  assert.equal(
+    extension.hostMessages.some((message) => message.event === "tab.detached"),
+    false,
+  );
+
+  const command = await extension.send("cdp.send", { tabId, method: "Runtime.evaluate", params: {} });
+  assert.match(command.error, /not controlled by this agent/);
+  const attach = await extension.send("tabs.attach", { tabId });
+  assert.match(attach.error, /not controlled by this agent/);
+  assert.equal(attachCalls(extension), 1, "the debugger was not attached again");
+  assert.equal((await extension.send("tabs.list")).result.tabs.find((tab) => tab.tabId === tabId).controlledByYou, false);
+});
+
+test("the user can hand the tab back by asking the agent to claim it", async () => {
+  const extension = loadExtension({ windows: [normalWindow(1)] });
+  const tabId = await attachedTab(extension);
+  extension.fire.detach(tabId, "canceled_by_user");
+
+  assert.equal((await extension.send("tabs.claim", { tabId })).result.tabId, tabId);
+  const attach = await extension.send("tabs.attach", { tabId });
+  assert.deepEqual(attach.result, { fresh: true });
+  assert.equal(attachCalls(extension), 2);
+});
+
+test("other reasons for a detach are only reported, and the agent keeps the tab", async () => {
+  const extension = loadExtension({ windows: [normalWindow(1)] });
+  const tabId = await attachedTab(extension);
+  extension.fire.detach(tabId, "replaced_with_devtools");
+  assert.deepEqual(
+    extension.hostMessages.find((message) => message.event === "tab.detached"),
+    { agent: 1, event: "tab.detached", params: { reason: "replaced_with_devtools", tabId } },
+  );
+  assert.equal(extension.hostMessages.some((message) => message.event === "tab.released"), false);
+  assert.deepEqual((await extension.send("tabs.attach", { tabId })).result, { fresh: true }, "it can attach again by itself");
 });
