@@ -306,6 +306,17 @@ export function locateElement({ ref }) {
   return { x, y };
 }
 
+// Scrolls an element to the middle of the view. Unlike locateElement it does not mind that something
+// covers it afterwards, or that it has no size, because scrolling there is all that was asked for.
+export function revealElement({ ref }) {
+  const element = globalThis.__agentComputerUseRefs?.get(ref);
+  if (!element || !element.isConnected) {
+    return { error: "Element " + ref + " is not on the page any more. Take a new snapshot." };
+  }
+  element.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+  return { revealed: true };
+}
+
 export function focusElement({ ref, clear }) {
   const element = globalThis.__agentComputerUseRefs?.get(ref);
   if (!element || !element.isConnected) {

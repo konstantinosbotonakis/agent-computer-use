@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { describeHost } from "./hosts.mjs";
 import { parseKeyCombo } from "./keys.mjs";
-import { describePage, deviceScale, focusElement, locateElement, pageHasText, scrollPage, selectOptions, snapshotPage } from "./page-scripts.mjs";
+import { describePage, deviceScale, focusElement, locateElement, pageHasText, revealElement, scrollPage, selectOptions, snapshotPage } from "./page-scripts.mjs";
 
 const SNAPSHOT_MAX_LENGTH = 40_000;
 const CONSOLE_LIMIT = 500;
@@ -528,7 +528,7 @@ export class Browser {
   async scroll(tabId, { ref, pages = 1 }) {
     await this.#ready(tabId);
     if (ref) {
-      await this.#runInPage(tabId, locateElement, { ref });
+      await this.#runInPage(tabId, revealElement, { ref });
       return `Scrolled ${ref} into view.`;
     }
     const { viewportHeight } = await this.#runInPage(tabId, scrollPage, { pixels: 0 });
