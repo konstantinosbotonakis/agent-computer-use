@@ -168,3 +168,10 @@ test("a tab released because it went to a page agents may not control says so", 
   await assert.rejects(browser.snapshot(5), /Tab 5 went to a page that agents may not control.*released.*Open a new tab/);
   assert.equal(broker.operations("tabs.attach").length, 1, "it did not try to attach again");
 });
+
+test("Network.enable asks Chrome to keep almost no response data, which is never read", async () => {
+  const { broker, browser, control } = pageBroker();
+  control.attachFresh = true;
+  await browser.claimTab(5);
+  assert.deepEqual(broker.commands("Network.enable"), [["Network.enable", { maxTotalBufferSize: 100_000, maxResourceBufferSize: 50_000 }]]);
+});

@@ -627,3 +627,92 @@ test("when the host goes away every tab is released, and put back", async () => 
   extension.listeners["host.disconnect"]();
   assert.deepEqual(updates(extension).at(-1), [tabId, { autoDiscardable: true }]);
 });
+
+const cdpEvents = (extension) => extension.hostMessages.filter((message) => message.event === "cdp.event").map((message) => ({ method: message.params.method, params: message.params.params }));
+
+test("events Browser does not use are dropped before they reach the host", async () => {
+  const extension = loadExtension({ windows: [normalWindow(1)] });
+  const tabId = await attachedTab(extension);
+  for (const method of ["Network.dataReceived", "Network.loadingFinished", "Network.requestWillBeSentExtraInfo", "Network.responseReceivedExtraInfo", "Page.lifecycleEvent", "Page.frameResized", "Page.frameAttached", "Runtime.executionContextCreated", "Runtime.executionContextDestroyed", "Page.domContentEventFired", "Log.somethingNew"]) {
+    extension.fire.event(tabId, method, { big: "x".repeat(1000) });
+  }
+  assert.deepEqual(cdpEvents(extension), []);
+});
+
+test("events Browser uses are cut down to the fields it reads", async () => {
+  const extension = loadExtension({ windows: [normalWindow(1)] });
+  const tabId = await attachedTab(extension);
+  const headers = Object.fromEntries(Array.from({ length: 50 }, (_, number) => [`x-header-${number}`, "v".repeat(200)]));
+  extension.fire.event(tabId, "Network.requestWillBeSent", {
+    requestId: "r1",
+    type: "XHR",
+    loaderId: "l",
+    request: { method: "POST", url: "https://example.com/api", headers, postData: "p".repeat(100_000) },
+    initiator: { type: "script", stack: { callFrames: Array.from({ length: 100 }, () => ({ url: "u", functionName: "f" })) } },
+  });
+  extension.fire.event(tabId, "Network.responseReceived", { requestId: "r1", response: { status: 204, url: "x", headers, mimeType: "text/plain", timing: { a: 1 } } });
+  extension.fire.event(tabId, "Network.loadingFailed", { requestId: "r2", errorText: "net::ERR_FAILED", canceled: false, timestamp: 1, type: "XHR" });
+  extension.fire.event(tabId, "Runtime.consoleAPICalled", {
+    type: "log",
+    args: [{ type: "string", value: "hello", objectId: "o1" }, { type: "object", description: "Object", preview: { properties: Array.from({ length: 100 }, () => ({})) }, objectId: "o2" }],
+    executionContextId: 3,
+    timestamp: 1,
+    stackTrace: { callFrames: [{ url: "https://example.com/app.js", lineNumber: 9, columnNumber: 1, functionName: "a", scriptId: "1" }, { url: "other", lineNumber: 1 }] },
+  });
+  extension.fire.event(tabId, "Log.entryAdded", { entry: { source: "network", level: "error", text: "boom", url: "https://example.com/x", timestamp: 1, networkRequestId: "r" } });
+  extension.fire.event(tabId, "Page.frameNavigated", { frame: { id: "F", parentId: undefined, loaderId: "L", url: "https://example.com", securityOrigin: "o", mimeType: "text/html" }, type: "Navigation" });
+  extension.fire.event(tabId, "Page.navigatedWithinDocument", { frameId: "F", url: "https://example.com/#x", navigationType: "fragment" });
+  extension.fire.event(tabId, "Page.javascriptDialogOpening", { url: "u", message: "Hi", type: "alert", hasBrowserHandler: true, defaultPrompt: "" });
+  extension.fire.event(tabId, "Page.frameStartedLoading", { frameId: "F" });
+  extension.fire.event(tabId, "Page.frameStoppedLoading", { frameId: "F" });
+  extension.fire.event(tabId, "Page.loadEventFired", { timestamp: 1 });
+  extension.fire.event(tabId, "Page.javascriptDialogClosed", { result: true, userInput: "" });
+  extension.fire.event(tabId, "Runtime.exceptionThrown", { timestamp: 1, exceptionDetails: { exceptionId: 1, text: "Uncaught", lineNumber: 4, columnNumber: 2, url: "https://example.com/app.js", scriptId: "1", stackTrace: { callFrames: [] }, exception: { type: "object", description: "Error: bad\n  at x", objectId: "e" } } });
+  extension.fire.event(tabId, "Runtime.executionContextsCleared", {});
+
+  const byMethod = Object.fromEntries(cdpEvents(extension).map(({ method, params }) => [method, params]));
+  assert.deepEqual(byMethod["Network.requestWillBeSent"], { requestId: "r1", type: "XHR", request: { method: "POST", url: "https://example.com/api" } });
+  assert.deepEqual(byMethod["Network.responseReceived"], { requestId: "r1", response: { status: 204 } });
+  assert.deepEqual(byMethod["Network.loadingFailed"], { requestId: "r2", canceled: false, errorText: "net::ERR_FAILED" });
+  assert.deepEqual(byMethod["Runtime.consoleAPICalled"], {
+    type: "log",
+    args: [{ type: "string", value: "hello" }, { type: "object", description: "Object" }],
+    stackTrace: { callFrames: [{ url: "https://example.com/app.js", lineNumber: 9 }] },
+  });
+  assert.deepEqual(byMethod["Log.entryAdded"], { entry: { level: "error", text: "boom", url: "https://example.com/x" } });
+  assert.deepEqual(byMethod["Page.frameNavigated"], { frame: { id: "F", loaderId: "L" }, type: "Navigation" });
+  assert.deepEqual(byMethod["Page.navigatedWithinDocument"], { frameId: "F" });
+  assert.deepEqual(byMethod["Page.javascriptDialogOpening"], { type: "alert", message: "Hi", defaultPrompt: "" });
+  assert.deepEqual(byMethod["Page.frameStartedLoading"], { frameId: "F" });
+  assert.deepEqual(byMethod["Page.frameStoppedLoading"], { frameId: "F" });
+  assert.deepEqual(byMethod["Page.loadEventFired"], {});
+  assert.deepEqual(byMethod["Page.javascriptDialogClosed"], {});
+  assert.deepEqual(byMethod["Runtime.exceptionThrown"], { exceptionDetails: { text: "Uncaught", lineNumber: 4, url: "https://example.com/app.js", exception: { description: "Error: bad\n  at x" } } });
+  assert.deepEqual(byMethod["Runtime.executionContextsCleared"], {});
+  assert.ok(JSON.stringify(cdpEvents(extension)).length < 3000, "the 100 KB of post data and the headers did not travel");
+});
+
+test("a very long console message or address is clipped before it travels", async () => {
+  const extension = loadExtension({ windows: [normalWindow(1)] });
+  const tabId = await attachedTab(extension);
+  extension.fire.event(tabId, "Runtime.consoleAPICalled", { type: "log", args: [{ type: "string", value: "z".repeat(5_000_000) }] });
+  extension.fire.event(tabId, "Network.requestWillBeSent", { requestId: "r", request: { method: "GET", url: "data:text/plain," + "a".repeat(2_000_000) } });
+  const [{ params: log }, { params: request }] = cdpEvents(extension);
+  assert.equal(log.args[0].value.length, 10_000);
+  assert.equal(request.request.url.length, 2000);
+});
+
+test("the extension forwards exactly the events that Browser handles", () => {
+  const handled = [...new Set([...BROWSER_SOURCE.matchAll(/case "([A-Z][A-Za-z]*\.[A-Za-z]+)":/g)].map((match) => match[1]))];
+  assert.ok(handled.length >= 12, "the scan found the handled events");
+  const block = BACKGROUND_SOURCE.slice(BACKGROUND_SOURCE.indexOf("const EVENT_FILTERS = {"));
+  const forwarded = [...block.slice(0, block.indexOf("\n};")).matchAll(/^ {2}"([A-Z][A-Za-z]*\.[A-Za-z]+)":/gm)].map((match) => match[1]);
+  assert.deepEqual([...forwarded].sort(), [...handled].sort());
+});
+
+test("an event named like something every object has is dropped, not run", async () => {
+  const extension = loadExtension({ windows: [normalWindow(1)] });
+  const tabId = await attachedTab(extension);
+  for (const method of ["constructor", "toString", "__proto__", "hasOwnProperty"]) extension.fire.event(tabId, method, {});
+  assert.deepEqual(cdpEvents(extension), []);
+});

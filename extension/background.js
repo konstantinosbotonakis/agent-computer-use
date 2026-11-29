@@ -43,6 +43,38 @@ const FORBIDDEN_PARAMETERS = {
   "Page.reload": ["scriptToEvaluateOnLoad"],
   "Page.createIsolatedWorld": ["grantUniveralAccess", "grantUniversalAccess"],
 };
+// The DevTools events src/browser.mjs reads, each cut down to the fields it uses. Chrome sends many
+// more events (data received, load finished, timing and so on), and much bigger ones (request
+// headers, post data, script stacks), which would only cross to the host and the agent for nothing.
+// Text is clipped to bound what one event can carry.
+const clip = (text, length = 10_000) => (typeof text === "string" && text.length > length ? text.slice(0, length) : text);
+const EVENT_FILTERS = {
+  "Runtime.consoleAPICalled": (p) => ({
+    type: p.type,
+    args: (p.args ?? []).map((a) => ({ type: a.type, value: clip(a.value), description: clip(a.description) })),
+    stackTrace: p.stackTrace && { callFrames: (p.stackTrace.callFrames ?? []).slice(0, 1).map((f) => ({ url: f.url, lineNumber: f.lineNumber })) },
+  }),
+  "Runtime.exceptionThrown": (p) => ({
+    exceptionDetails: {
+      text: clip(p.exceptionDetails?.text),
+      url: p.exceptionDetails?.url,
+      lineNumber: p.exceptionDetails?.lineNumber,
+      exception: p.exceptionDetails?.exception && { description: clip(p.exceptionDetails.exception.description) },
+    },
+  }),
+  "Runtime.executionContextsCleared": () => ({}),
+  "Log.entryAdded": (p) => ({ entry: { level: p.entry.level, text: clip(p.entry.text), url: p.entry.url } }),
+  "Network.requestWillBeSent": (p) => ({ requestId: p.requestId, type: p.type, request: { method: p.request.method, url: clip(p.request.url, 2000) } }),
+  "Network.responseReceived": (p) => ({ requestId: p.requestId, response: { status: p.response.status } }),
+  "Network.loadingFailed": (p) => ({ requestId: p.requestId, canceled: p.canceled, errorText: p.errorText }),
+  "Page.javascriptDialogOpening": (p) => ({ type: p.type, message: clip(p.message), defaultPrompt: clip(p.defaultPrompt) }),
+  "Page.javascriptDialogClosed": () => ({}),
+  "Page.frameStartedLoading": (p) => ({ frameId: p.frameId }),
+  "Page.frameStoppedLoading": (p) => ({ frameId: p.frameId }),
+  "Page.frameNavigated": (p) => ({ frame: { id: p.frame.id, parentId: p.frame.parentId, loaderId: p.frame.loaderId }, type: p.type }),
+  "Page.loadEventFired": () => ({}),
+  "Page.navigatedWithinDocument": (p) => ({ frameId: p.frameId }),
+};
 // The addresses an agent can open, and navigate to: web pages, and data: pages, which have no access
 // to extension APIs, and exactly about:blank. Everything else is refused, including local files, the
 // browser's own pages, this and other extensions' pages (chrome-extension:), javascript:, and any
@@ -401,7 +433,8 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     releaseTab(source.tabId);
     return;
   }
-  notifyOwner(source.tabId, "cdp.event", { method, params });
+  const filter = Object.hasOwn(EVENT_FILTERS, method) ? EVENT_FILTERS[method] : undefined;
+  if (filter) notifyOwner(source.tabId, "cdp.event", { method, params: filter(params ?? {}) });
 });
 
 chrome.debugger.onDetach.addListener((source, reason) => {

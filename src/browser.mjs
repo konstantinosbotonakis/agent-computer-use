@@ -204,7 +204,8 @@ export class Browser {
       state.mainFrameId = (await this.cdp(tabId, "Page.getFrameTree")).frameTree.frame.id;
       await this.cdp(tabId, "Runtime.enable");
       await this.cdp(tabId, "Log.enable");
-      await this.cdp(tabId, "Network.enable");
+      // Only the list of requests is read, never what came back, so no response bodies are kept.
+      await this.cdp(tabId, "Network.enable", { maxTotalBufferSize: 100_000, maxResourceBufferSize: 50_000 });
       // Lets background tabs behave as if focused, so focus and keyboard events work.
       await this.cdp(tabId, "Emulation.setFocusEmulationEnabled", { enabled: true });
     }
