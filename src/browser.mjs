@@ -51,7 +51,7 @@ class TabState {
   refsLostByReattach = false;
   consoleMessages = [];
   networkRequests = new Map(); // request id -> summary
-  loadWaiters = [];
+  navigationWaits = new Set(); // navigations that a tool is waiting to see finish
 }
 
 // Tab-level browser actions for one agent, built on the native host bridge.
@@ -96,6 +96,7 @@ export class Browser {
   }
 
   #handleDevToolsEvent(state, method, params) {
+    // Events from iframes carry their own frame id, and must not end a wait for the page.
     const isMainFrame = (frameId) => !state.mainFrameId || frameId === state.mainFrameId;
     switch (method) {
       case "Runtime.consoleAPICalled": {
@@ -150,7 +151,7 @@ export class Browser {
       case "Page.frameStoppedLoading":
         if (isMainFrame(params.frameId)) {
           state.loading = false;
-          for (const resolve of state.loadWaiters.splice(0)) resolve("loaded");
+          this.#navigationEvent(state, { loaded: true });
         }
         break;
       case "Page.frameNavigated":
@@ -158,17 +159,17 @@ export class Browser {
           state.mainFrameId = params.frame.id;
           state.worldContextId = null;
           // Pages restored from the back/forward cache do not fire a load event.
-          if (params.type === "BackForwardCacheRestore") {
-            for (const resolve of state.loadWaiters.splice(0)) resolve("loaded");
-          }
+          this.#navigationEvent(state, { navigated: params.frame.loaderId, restored: params.type === "BackForwardCacheRestore" });
         }
         break;
       case "Runtime.executionContextsCleared":
         state.worldContextId = null;
         break;
       case "Page.loadEventFired":
+        this.#navigationEvent(state, { loaded: true });
+        break;
       case "Page.navigatedWithinDocument":
-        for (const resolve of state.loadWaiters.splice(0)) resolve("loaded");
+        if (isMainFrame(params.frameId)) this.#navigationEvent(state, { sameDocument: true });
         break;
     }
     trimToLimit(state.consoleMessages, CONSOLE_LIMIT);
@@ -195,6 +196,7 @@ export class Browser {
       state.consoleMessages = [];
       if (state.snapshotTaken) state.refsLostByReattach = true;
       await this.cdp(tabId, "Page.enable");
+      state.mainFrameId = (await this.cdp(tabId, "Page.getFrameTree")).frameTree.frame.id;
       await this.cdp(tabId, "Runtime.enable");
       await this.cdp(tabId, "Log.enable");
       await this.cdp(tabId, "Network.enable");
@@ -268,19 +270,63 @@ export class Browser {
     }
   }
 
-  async #navigateAndWait(tabId, startNavigation) {
-    const state = this.#state(tabId);
-    const loaded = new Promise((resolve) => {
-      state.loadWaiters.push(resolve);
-      setTimeout(resolve, LOAD_TIMEOUT_MS, "timeout");
-    });
-    const outcome = await startNavigation();
-    if (outcome?.errorText) {
-      state.loadWaiters = [];
-      throw new Error(`Navigation failed: ${outcome.errorText}`);
+  // A navigation is finished when the main frame has committed it and then loaded. Events arrive in
+  // order, and can arrive before Page.navigate answers with its loader id, so each wait keeps the
+  // events since it began and checks them against the loader id once that is known.
+  #navigationEvent(state, event) {
+    for (const wait of state.navigationWaits) {
+      wait.events.push(event);
+      this.#checkNavigationWait(state, wait);
     }
-    const result = await loaded;
-    return result === "timeout" ? "The page did not finish loading within 30 seconds." : "";
+  }
+
+  // expectedLoaderId is undefined when the navigation does not say which loader it will use, as
+  // reload and history navigation do. Then any commit of the main frame will do.
+  #checkNavigationWait(state, wait) {
+    if (wait.awaitingLoaderId) return;
+    let committed = false;
+    for (const event of wait.events) {
+      const ours = event.navigated !== undefined && (wait.loaderId === undefined || event.navigated === wait.loaderId);
+      if (ours && event.restored) return this.#finishNavigationWait(state, wait, "loaded");
+      if (ours) committed = true;
+      // Before the main frame has committed anything, a same-document change means history moved within
+      // the page. After it, it is the new page's own script (a router, say) and the load is still to come.
+      if (event.sameDocument && wait.loaderId === undefined && !committed) return this.#finishNavigationWait(state, wait, "loaded");
+      if (event.loaded && committed) return this.#finishNavigationWait(state, wait, "loaded");
+    }
+  }
+
+  #finishNavigationWait(state, wait, outcome) {
+    clearTimeout(wait.timer);
+    state.navigationWaits.delete(wait);
+    wait.finish(outcome);
+  }
+
+  // startNavigation sends the navigation command and returns its result. Page.navigate answers
+  // with a loader id when it starts a new document, and without one when it only changes the
+  // address within the current document (a #fragment), which needs no waiting.
+  async #navigateAndWait(tabId, startNavigation, { newDocument = false } = {}) {
+    const state = this.#state(tabId);
+    const wait = { events: [], loaderId: undefined, awaitingLoaderId: newDocument, timer: null, finish: null };
+    const finished = new Promise((resolve) => {
+      wait.finish = resolve;
+    });
+    wait.timer = setTimeout(() => this.#finishNavigationWait(state, wait, "timeout"), LOAD_TIMEOUT_MS);
+    state.navigationWaits.add(wait);
+    try {
+      const outcome = await startNavigation();
+      if (outcome?.errorText) throw new Error(`Navigation failed: ${outcome.errorText}`);
+      if (newDocument) {
+        if (!outcome?.loaderId) return "";
+        wait.loaderId = outcome.loaderId;
+        wait.awaitingLoaderId = false;
+        this.#checkNavigationWait(state, wait);
+      }
+      return (await finished) === "timeout" ? "The page did not finish loading within 30 seconds." : "";
+    } finally {
+      clearTimeout(wait.timer);
+      state.navigationWaits.delete(wait);
+    }
   }
 
   // Gives a click or key press time to start a navigation, then waits for it to finish.
@@ -363,7 +409,7 @@ export class Browser {
     await this.#ready(tabId);
     let note;
     if (url) {
-      note = await this.#navigateAndWait(tabId, () => this.cdp(tabId, "Page.navigate", { url }));
+      note = await this.#navigateAndWait(tabId, () => this.cdp(tabId, "Page.navigate", { url }), { newDocument: true });
     } else if (action === "reload") {
       note = await this.#navigateAndWait(tabId, () => this.cdp(tabId, "Page.reload"));
     } else {
