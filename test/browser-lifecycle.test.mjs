@@ -117,3 +117,45 @@ test("a reset before any snapshot adds no note", async () => {
   control.pageScript.locateElement = () => ({ error: "Element e1 is not on the page any more. Take a new snapshot." });
   await assert.rejects(browser.click(5, { ref: "e1" }), (error) => !/reset/.test(error.message));
 });
+
+// openTab waits for the document with Runtime.evaluate calls that carry no context id.
+const isReadyStateCheck = ({ expression }) => expression.includes("document.readyState");
+const readyState = (readyState, url = "https://example.com/") => ({ result: { value: { readyState, url } } });
+
+test("open_tab asks again when the page replaces its execution context while loading", async () => {
+  const replies = [new Error("Execution context was destroyed."), new Error("Cannot find context with specified id"), readyState("loading"), readyState("complete")];
+  const broker = createFakeBroker({
+    cdp: { "Runtime.evaluate": (params) => (isReadyStateCheck(params) ? (() => { const next = replies.shift(); if (next instanceof Error) throw next; return next; })() : { result: { value: { title: "Title", url: "https://example.com/" } } }) },
+  });
+  const summary = await new Browser(broker).openTab({ url: "https://example.com/", group: "Task" });
+  assert.match(summary, /Opened tab 7 .*"Task"\.\nPage: Title/s);
+  assert.equal(replies.length, 0);
+});
+
+test("open_tab says the page was still loading, instead of reporting success", async () => {
+  const broker = createFakeBroker({ cdp: { "Runtime.evaluate": (params) => (isReadyStateCheck(params) ? readyState("loading") : { result: { value: { title: "T", url: "u" } } }) } });
+  const summary = await new Browser(broker, { loadTimeoutMs: 400 }).openTab({ url: "https://example.com/", group: "Task" });
+  assert.match(summary, /Opened tab 7 .* The page was still loading after 0\.4 seconds\./s);
+});
+
+test("an error after the tab opened names the tab, so the agent can close it", async () => {
+  const broker = createFakeBroker({
+    cdp: {
+      "Runtime.evaluate": (params) => {
+        if (isReadyStateCheck(params)) throw new Error("Debugger is not attached to the specified target");
+        return {};
+      },
+    },
+  });
+  await assert.rejects(
+    new Browser(broker).openTab({ url: "https://example.com/", group: "Task" }),
+    /Opened tab 7 in the background, in the tab group "Task", but then: Debugger is not attached.*still open.*tab_close/s,
+  );
+});
+
+test("a navigation that never finishes says so after the time allowed", async () => {
+  const broker = createFakeBroker({ cdp: { "Page.navigate": { frameId: "main-frame", loaderId: "L2" } } });
+  const browser = new Browser(broker, { loadTimeoutMs: 300 });
+  await browser.claimTab(5);
+  assert.match(await browser.navigate(5, { url: "https://example.com/slow" }), /The page did not finish loading within 0\.3 seconds\./);
+});

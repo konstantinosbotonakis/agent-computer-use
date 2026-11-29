@@ -58,11 +58,13 @@ class TabState {
 export class Browser {
   #broker;
   #tabs = new Map(); // tab id -> TabState
+  #loadTimeoutMs;
   #owned = new Set(); // ids of the tabs this agent opened or claimed and still controls
   #stopped = new Set(); // ids of the tabs the user stopped the agent on, until it claims them again
 
-  constructor(broker) {
+  constructor(broker, { loadTimeoutMs = LOAD_TIMEOUT_MS } = {}) {
     this.#broker = broker;
+    this.#loadTimeoutMs = loadTimeoutMs;
     broker.onEvent((message) => this.#handleEvent(message));
   }
 
@@ -258,16 +260,23 @@ export class Browser {
     return `${message} The connection to this tab was reset since that snapshot (the debugger detached after a quiet spell, or was attached again), which clears every reference.`;
   }
 
+  // Returns a note when the page was still loading at the deadline.
   async #waitForDocument(tabId, { leaveBlank }) {
-    const deadline = Date.now() + LOAD_TIMEOUT_MS;
+    const deadline = Date.now() + this.#loadTimeoutMs;
     while (Date.now() < deadline) {
-      const { result } = await this.cdp(tabId, "Runtime.evaluate", {
-        expression: "({ readyState: document.readyState, url: location.href })",
-        returnByValue: true,
-      });
-      if (result.value.readyState === "complete" && !(leaveBlank && result.value.url === "about:blank")) return;
+      try {
+        const { result } = await this.cdp(tabId, "Runtime.evaluate", {
+          expression: "({ readyState: document.readyState, url: location.href })",
+          returnByValue: true,
+        });
+        if (result.value.readyState === "complete" && !(leaveBlank && result.value.url === "about:blank")) return "";
+      } catch (error) {
+        // A page that redirects replaces its execution context while this waits. Ask again.
+        if (!/context|navigated|destroyed/i.test(error.message)) throw error;
+      }
       await sleep(250);
     }
+    return `The page was still loading after ${this.#loadTimeoutMs / 1000} seconds.`;
   }
 
   // A navigation is finished when the main frame has committed it and then loaded. Events arrive in
@@ -311,7 +320,7 @@ export class Browser {
     const finished = new Promise((resolve) => {
       wait.finish = resolve;
     });
-    wait.timer = setTimeout(() => this.#finishNavigationWait(state, wait, "timeout"), LOAD_TIMEOUT_MS);
+    wait.timer = setTimeout(() => this.#finishNavigationWait(state, wait, "timeout"), this.#loadTimeoutMs);
     state.navigationWaits.add(wait);
     try {
       const outcome = await startNavigation();
@@ -322,7 +331,7 @@ export class Browser {
         wait.awaitingLoaderId = false;
         this.#checkNavigationWait(state, wait);
       }
-      return (await finished) === "timeout" ? "The page did not finish loading within 30 seconds." : "";
+      return (await finished) === "timeout" ? `The page did not finish loading within ${this.#loadTimeoutMs / 1000} seconds.` : "";
     } finally {
       clearTimeout(wait.timer);
       state.navigationWaits.delete(wait);
@@ -383,9 +392,14 @@ export class Browser {
   async openTab({ url, group, color, defaultColor }) {
     const { tabId } = await this.#broker.request("tabs.open", { url, group, color, defaultColor });
     this.#owned.add(tabId);
-    await this.#ready(tabId);
-    if (url && url !== "about:blank") await this.#waitForDocument(tabId, { leaveBlank: true });
-    return this.#summary(tabId, `Opened tab ${tabId} in the background, in the tab group "${group}".`);
+    try {
+      await this.#ready(tabId);
+      const note = url && url !== "about:blank" ? await this.#waitForDocument(tabId, { leaveBlank: true }) : "";
+      return await this.#summary(tabId, `Opened tab ${tabId} in the background, in the tab group "${group}".${note ? ` ${note}` : ""}`);
+    } catch (error) {
+      // The tab exists, so the agent needs its id to carry on or to close it.
+      throw new Error(`Opened tab ${tabId} in the background, in the tab group "${group}", but then: ${error.message} The tab is still open. Use tab_close if you do not need it.`);
+    }
   }
 
   async claimTab(tabId) {
