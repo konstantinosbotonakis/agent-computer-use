@@ -5,6 +5,10 @@ import { describePage, deviceScale, focusElement, locateElement, pageHasText, sc
 
 const SNAPSHOT_MAX_LENGTH = 40_000;
 const CONSOLE_LIMIT = 500;
+// One console message is cut to this many characters, and no tool result that carries page data is
+// longer than RESULT_LIMIT, so a chatty page or a big value cannot fill the agent's context.
+const CONSOLE_MESSAGE_LIMIT = 2_000;
+const RESULT_LIMIT = 40_000;
 const NETWORK_LIMIT = 300;
 const LOAD_TIMEOUT_MS = 30_000;
 const ISOLATED_WORLD_NAME = "agent-computer-use";
@@ -34,6 +38,22 @@ export function defaultGroupColor(title, env = process.env) {
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function truncate(text, limit) {
+  return text.length > limit ? `${text.slice(0, limit)}… [${text.length - limit} more characters]` : text;
+}
+
+// Lines for a tool result. When they are too long, the newest are kept and the rest are counted.
+function limitLines(lines, limit, what) {
+  let total = 0;
+  let first = lines.length;
+  while (first > 0 && total + lines[first - 1].length + 1 <= limit) total += lines[--first].length + 1;
+  // A newest line that is longer than the limit on its own is cut, rather than leaving nothing.
+  const tooLong = first === lines.length;
+  if (tooLong) first = lines.length - 1;
+  const kept = tooLong ? truncate(lines[first], limit) : lines.slice(first).join("\n");
+  return first > 0 ? `[${first} older ${what} left out, to keep this under ${limit} characters.]\n${kept}` : kept;
+}
 
 function trimToLimit(list, limit) {
   if (list.length > limit) list.splice(0, list.length - limit);
@@ -113,7 +133,7 @@ export class Browser {
         const frame = params.stackTrace?.callFrames?.[0];
         state.consoleMessages.push({
           level: params.type,
-          text: params.args.map(formatRemoteValue).join(" "),
+          text: truncate(params.args.map(formatRemoteValue).join(" "), CONSOLE_MESSAGE_LIMIT),
           location: frame ? `${frame.url}:${frame.lineNumber + 1}` : "",
         });
         break;
@@ -122,13 +142,13 @@ export class Browser {
         const details = params.exceptionDetails;
         state.consoleMessages.push({
           level: "error",
-          text: details.exception?.description ?? details.text,
+          text: truncate(details.exception?.description ?? details.text, CONSOLE_MESSAGE_LIMIT),
           location: details.url ? `${details.url}:${details.lineNumber + 1}` : "",
         });
         break;
       }
       case "Log.entryAdded":
-        state.consoleMessages.push({ level: params.entry.level, text: params.entry.text, location: params.entry.url ?? "" });
+        state.consoleMessages.push({ level: params.entry.level, text: truncate(params.entry.text, CONSOLE_MESSAGE_LIMIT), location: params.entry.url ?? "" });
         break;
       case "Network.requestWillBeSent":
         state.networkRequests.set(params.requestId, {
@@ -546,14 +566,15 @@ export class Browser {
     }
     const { result } = response;
     if (result.type === "undefined") return "undefined";
-    return result.value !== undefined ? JSON.stringify(result.value, null, 2) : result.description ?? result.type;
+    const text = result.value !== undefined ? JSON.stringify(result.value, null, 2) : (result.description ?? result.type);
+    return text.length > RESULT_LIMIT ? `${text.slice(0, RESULT_LIMIT)}\n[The result was ${text.length} characters, and is cut at ${RESULT_LIMIT}. Return less, for example a slice, a count or only the fields you need.]` : text;
   }
 
   async consoleMessages(tabId, { clear = false }) {
     const state = await this.#ready(tabId, { allowDialog: true });
     const lines = state.consoleMessages.map((message) => `[${message.level}] ${message.text}${message.location ? ` (${message.location})` : ""}`);
     if (clear) state.consoleMessages = [];
-    return lines.length ? lines.join("\n") : "No console messages since the agent attached to this tab.";
+    return lines.length ? limitLines(lines, RESULT_LIMIT, "messages") : "No console messages since the agent attached to this tab.";
   }
 
   async networkRequests(tabId, { filter, clear = false }) {
@@ -562,7 +583,7 @@ export class Browser {
       .filter((request) => !filter || request.url.includes(filter))
       .map((request) => `${request.method} ${request.status} ${request.url}${request.type ? ` (${request.type})` : ""}`);
     if (clear) state.networkRequests.clear();
-    return lines.length ? lines.join("\n") : "No matching network requests since the agent attached to this tab.";
+    return lines.length ? limitLines(lines, RESULT_LIMIT, "requests") : "No matching network requests since the agent attached to this tab.";
   }
 
   async waitFor(tabId, { text, textGone, seconds }) {

@@ -175,3 +175,70 @@ test("Network.enable asks Chrome to keep almost no response data, which is never
   await browser.claimTab(5);
   assert.deepEqual(broker.commands("Network.enable"), [["Network.enable", { maxTotalBufferSize: 100_000, maxResourceBufferSize: 50_000 }]]);
 });
+
+const evaluating = (value) => createFakeBroker({ cdp: { "Runtime.evaluate": { result: { type: typeof value, value } } } });
+
+test("evaluate cuts a huge result and says how much there was", async () => {
+  const text = await new Browser(evaluating("w".repeat(100_000))).evaluate(5, { expression: "big()" });
+  assert.ok(text.startsWith('"' + "w".repeat(40_000 - 1)), "the start of the value is there");
+  assert.match(text, /\[The result was 100002 characters, and is cut at 40000\. Return less/);
+  assert.ok(text.length < 40_300);
+});
+
+test("evaluate leaves an ordinary result alone", async () => {
+  assert.equal(await new Browser(evaluating({ a: 1 })).evaluate(5, { expression: "x" }), JSON.stringify({ a: 1 }, null, 2));
+  assert.equal(await new Browser(evaluating("w".repeat(39_000))).evaluate(5, { expression: "x" }), JSON.stringify("w".repeat(39_000), null, 2));
+});
+
+test("a long console message is cut to 2000 characters, whichever way it was logged", async () => {
+  const { broker, browser } = pageBroker();
+  await browser.claimTab(5);
+  broker.cdpEvent(5, "Runtime.consoleAPICalled", { type: "log", args: [{ type: "string", value: "a".repeat(5000) }] });
+  broker.cdpEvent(5, "Log.entryAdded", { entry: { level: "error", text: "b".repeat(3000), url: "u" } });
+  broker.cdpEvent(5, "Runtime.exceptionThrown", { exceptionDetails: { text: "c".repeat(2500), lineNumber: 0 } });
+  const lines = (await browser.consoleMessages(5, {})).split("\n");
+  assert.deepEqual(lines.map((line) => line.length), [
+    "[log] ".length + 2000 + "… [3000 more characters]".length,
+    "[error] ".length + 2000 + "… [1000 more characters]".length + " (u)".length,
+    "[error] ".length + 2000 + "… [500 more characters]".length,
+  ]);
+});
+
+test("too many console messages keep the newest and count the rest", async () => {
+  const { broker, browser } = pageBroker();
+  await browser.claimTab(5);
+  for (let number = 0; number < 100; number++) {
+    broker.cdpEvent(5, "Runtime.consoleAPICalled", { type: "log", args: [{ type: "string", value: `message ${number} ` + "m".repeat(1900) }] });
+  }
+  const text = await browser.consoleMessages(5, {});
+  assert.ok(text.length <= 40_200, `${text.length} characters`);
+  assert.match(text, /^\[\d+ older messages left out, to keep this under 40000 characters\.\]\n/);
+  assert.match(text, /message 99 /, "the newest message is kept");
+  assert.doesNotMatch(text, /message 0 /);
+  const omitted = Number(text.match(/^\[(\d+) older/)[1]);
+  assert.equal(omitted + text.split("\n").length - 1, 100, "every message is either shown or counted");
+});
+
+test("a few console messages are shown whole with no note", async () => {
+  const { broker, browser } = pageBroker();
+  await browser.claimTab(5);
+  broker.cdpEvent(5, "Runtime.consoleAPICalled", { type: "log", args: [{ type: "string", value: "hello" }] });
+  assert.equal(await browser.consoleMessages(5, {}), "[log] hello");
+});
+
+test("when even the newest line is longer than the limit, it is cut instead of leaving nothing", async () => {
+  const { broker, browser } = pageBroker();
+  await browser.claimTab(5);
+  broker.cdpEvent(5, "Network.requestWillBeSent", { requestId: "a", type: "XHR", request: { method: "GET", url: "https://example.com/short" } });
+  broker.cdpEvent(5, "Network.requestWillBeSent", { requestId: "b", type: "XHR", request: { method: "GET", url: "https://example.com/" + "x".repeat(50_000) } });
+  const text = await browser.networkRequests(5, {});
+  assert.match(text, /^\[1 older requests left out, to keep this under 40000 characters\.\]\nGET pending https:\/\/example\.com\/x+… \[\d+ more characters\]$/);
+  assert.ok(text.length < 40_200);
+
+  const only = pageBroker();
+  await only.browser.claimTab(5);
+  only.broker.cdpEvent(5, "Network.requestWillBeSent", { requestId: "b", type: "XHR", request: { method: "GET", url: "https://example.com/" + "x".repeat(50_000) } });
+  const alone = await only.browser.networkRequests(5, {});
+  assert.doesNotMatch(alone, /older/, "nothing was left out before it");
+  assert.match(alone, /^GET pending https:\/\/example\.com\/x+… \[\d+ more characters\]$/);
+});
