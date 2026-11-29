@@ -416,6 +416,25 @@ async function setLabel(text) {
   return label;
 }
 
+// A random token, made once and kept in this profile's storage. The local program finds the profile
+// folder that holds it, to read the profile's name from Chrome's own files. It is not an identity
+// and says nothing about the user.
+let profileTokenPromise = null;
+function profileToken() {
+  profileTokenPromise ??= (async () => {
+    try {
+      const { profileToken: kept } = await chrome.storage.local.get("profileToken");
+      if (kept) return kept;
+      const token = crypto.randomUUID();
+      await chrome.storage.local.set({ profileToken: token });
+      return token;
+    } catch {
+      return "";
+    }
+  })();
+  return profileTokenPromise;
+}
+
 // Tells an agent which profile this extension runs in. The email is empty when the profile is
 // not signed in to Chrome.
 async function ping() {
@@ -429,6 +448,8 @@ async function ping() {
     version: chrome.runtime.getManifest().version,
     profile: email,
     label: await readLabel(),
+    profileToken: await profileToken(),
+    extensionId: chrome.runtime.id,
     browser: browserName(),
     lastFocusedAt,
   };

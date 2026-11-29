@@ -5,7 +5,7 @@ import { z } from "zod";
 import { BrokerClient } from "./broker-client.mjs";
 import { Browser, defaultGroupColor, GROUP_COLORS } from "./browser.mjs";
 import { Desktop } from "./desktop.mjs";
-import { describeHost } from "./hosts.mjs";
+import { describeHost, hostTitle } from "./hosts.mjs";
 
 const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 const DEFAULT_GROUP = process.env.AGENT_COMPUTER_USE_GROUP ?? "🤖 Agent task";
@@ -70,7 +70,7 @@ export async function startMcpServer() {
         (await browser.listProfiles()).filter((host) => profileSwitchAllowed || host.inUse).map((host) => ({
           id: host.id,
           browser: host.browser || null,
-          label: host.label || null,
+          label: hostTitle(host) || null,
           profile: host.profile || null,
           lastFocusedAt: host.lastFocusedAt ? new Date(host.lastFocusedAt).toISOString() : null,
           inUse: host.inUse,

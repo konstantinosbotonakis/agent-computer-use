@@ -227,3 +227,117 @@ test("the error for a lost profile tells the agent to ask the user, and does not
     await assert.rejects(broker.request("tabs.list"), (error) => /went away.*Reload the extension.*Ask the user which profile to use\.$/s.test(error.message) && !/profile_use/.test(error.message), `switching ${switching}`);
   }
 });
+
+// Two profiles of one browser and one account, told apart only by the token each extension sent.
+test("a client recognises its profile by the extension's token, and nothing else counts after a restart", async (t) => {
+  const state = tempState(t);
+  const same = { version: "t", profile: "me@example.com", browser: "Chrome" };
+  const first = await state.listen(path.join(state.hostsDir, "1.sock"), { ...same, profileToken: "token-one", lastFocusedAt: 300 });
+  await state.listen(path.join(state.hostsDir, "2.sock"), { ...same, profileToken: "token-two", lastFocusedAt: 200 });
+  const broker = new BrokerClient({ ...state, profile: "" });
+  t.after(() => broker.close());
+  await broker.request("tabs.list");
+  assert.equal(broker.host.profileToken, "token-one", "the newest profile was picked the first time");
+
+  const closed = new Promise((resolve) => broker.onEvent(({ event }) => event === "bridge.closed" && resolve()));
+  first.stop();
+  await closed;
+  // The other profile has the same browser and account, and is now the only one. It is not this one.
+  await assert.rejects(broker.request("tabs.list"), /is not connected, and the agent stays with it/);
+
+  // The first profile comes back on a new socket, much less recently used than the other.
+  await state.listen(path.join(state.hostsDir, "3.sock"), { ...same, profileToken: "token-one", lastFocusedAt: 1 });
+  await broker.request("tabs.list");
+  assert.equal(broker.host.profileToken, "token-one");
+
+  assert.equal((await broker.listProfiles()).find((host) => host.inUse).profileToken, "token-one");
+});
+
+test("switchTo moves the pin to the token of the new profile", async (t) => {
+  const state = tempState(t);
+  const same = { version: "t", profile: "me@example.com", browser: "Chrome" };
+  await state.listen(path.join(state.hostsDir, "1.sock"), { ...same, profileToken: "token-one", lastFocusedAt: 300 });
+  const second = await state.listen(path.join(state.hostsDir, "2.sock"), { ...same, profileToken: "token-two", lastFocusedAt: 200 });
+  const broker = new BrokerClient({ ...state, profile: "" });
+  t.after(() => broker.close());
+  await broker.request("tabs.list");
+  await broker.switchTo((await broker.listProfiles()).find((host) => host.profileToken === "token-two"));
+  await broker.request("tabs.list");
+  assert.equal(broker.host.profileToken, "token-two");
+
+  const closed = new Promise((resolve) => broker.onEvent(({ event }) => event === "bridge.closed" && resolve()));
+  second.stop();
+  await closed;
+  await assert.rejects(broker.request("tabs.list"), /is not connected/, "the first profile is there and newer, but this agent moved to the second");
+});
+
+// A copied profile folder copies the extension's storage, and the token in it with it, so the original
+// and the copy send the same token and look exactly alike.
+async function originalAndCopy(t, { copyAtStart = true } = {}) {
+  const state = tempState(t);
+  const same = { version: "t", profile: "me@example.com", browser: "Chrome", profileToken: "token-T" };
+  const original = await state.listen(path.join(state.hostsDir, "1.sock"), { ...same, answeredBy: "the original", lastFocusedAt: 300 });
+  const copy = copyAtStart ? await state.listen(path.join(state.hostsDir, "2.sock"), { ...same, answeredBy: "the copy", lastFocusedAt: 200 }) : null;
+  const broker = new BrokerClient({ ...state, profile: "" });
+  t.after(() => broker.close());
+  assert.equal((await broker.request("tabs.list")).answeredBy, "the original", "the client starts in the one used last");
+  const closed = () => new Promise((resolve) => broker.onEvent(({ event }) => event === "bridge.closed" && resolve()));
+  return { state, same, original, copy, broker, closed };
+}
+
+test("when the original goes and a copy of its profile folder is still there, the client does not move to the copy", async (t) => {
+  const { original, broker, closed } = await originalAndCopy(t);
+  const gone = closed();
+  original.stop();
+  await gone;
+  await assert.rejects(broker.request("tabs.list"), (error) => /went away.*another connected profile sends the same token.*likely a copied Chrome profile folder.*will not guess.*Ask the user which profile to use\.$/s.test(error.message) && !/the copy|Reload the extension/.test(error.message));
+  assert.equal(broker.host, null);
+  assert.equal((await broker.listProfiles()).some((host) => host.inUse), false);
+});
+
+test("when the original restarts on a new socket, the copy does not win by coming first in the folder", async (t) => {
+  const { state, same, original, broker, closed } = await originalAndCopy(t, { copyAtStart: false });
+  await state.listen(path.join(state.hostsDir, "6.sock"), { ...same, answeredBy: "the copy", lastFocusedAt: 200 }); // the copy starts, and sorts first
+  const gone = closed();
+  original.stop();
+  await gone;
+  await state.listen(path.join(state.hostsDir, "7.sock"), { ...same, answeredBy: "the original, restarted", lastFocusedAt: 400 });
+  await assert.rejects(broker.request("tabs.list"), /More than one connected profile sends the token.*likely a copied Chrome profile folder.*will not guess.*Ask the user which profile to use\./s);
+  assert.equal(broker.host, null);
+});
+
+test("a copy that was there from the start makes the client refuse a restarted original as well", async (t) => {
+  const { state, same, original, broker, closed } = await originalAndCopy(t);
+  const gone = closed();
+  original.stop();
+  await gone;
+  await state.listen(path.join(state.hostsDir, "7.sock"), { ...same, answeredBy: "the original, restarted", lastFocusedAt: 400 });
+  await assert.rejects(broker.request("tabs.list"), /went away.*same token.*copied Chrome profile folder.*will not guess/s);
+});
+
+test("a host chosen with switchTo is reached by its socket among hosts that send the same token, and is not replaced by the other if it goes", async (t) => {
+  const { copy: copyHost, broker, closed } = await originalAndCopy(t);
+  const [original, copy] = await broker.listProfiles();
+  assert.notEqual(original.id, copy.id, "the ids carry a code, since the token does not tell them apart");
+  await broker.switchTo(copy);
+  assert.equal((await broker.request("tabs.list")).answeredBy, "the copy", "the one that was chosen, not the first with the token");
+  assert.equal(broker.host.socketPath, copy.socketPath);
+
+  const gone = closed();
+  copyHost.stop();
+  await gone;
+  await assert.rejects(broker.request("tabs.list"), /went away.*same token.*copied Chrome profile folder.*will not guess/s);
+  assert.equal(broker.host, null, "the original is still there, and is not taken instead");
+});
+
+test("a copy that starts after the client chose its profile cannot be told from the original if the original goes before they were seen together", async (t) => {
+  // This is the limit of what can be checked. The client only looks at what is connected when it
+  // connects, so a copy that appears later, and an original that goes before the next look, leave
+  // one host with the token, and that is taken to be the profile the agent was in.
+  const { state, same, original, broker, closed } = await originalAndCopy(t, { copyAtStart: false });
+  await state.listen(path.join(state.hostsDir, "2.sock"), { ...same, answeredBy: "the copy", lastFocusedAt: 200 });
+  const gone = closed();
+  original.stop();
+  await gone;
+  assert.equal((await broker.request("tabs.list")).answeredBy, "the copy");
+});

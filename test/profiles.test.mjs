@@ -48,8 +48,8 @@ test("the MCP server finds each profile's host, uses the newest, and honours AGE
   t.after(newest.stop);
   const listed = byId(JSON.parse((await newest.callTool("profiles_list")).content[0].text));
   assert.deepEqual(listed, [
-    { id: "brave:home@example.com", browser: "Brave", label: null, profile: "home@example.com", lastFocusedAt: "2026-11-29T10:00:00.000Z", inUse: true },
-    { id: "chrome:work@example.com", browser: "Chrome", label: null, profile: "work@example.com", lastFocusedAt: "2026-11-29T09:00:00.000Z", inUse: false },
+    { id: "brave:home@example.com", browser: "Brave", label: "home@example.com", profile: "home@example.com", lastFocusedAt: "2026-11-29T10:00:00.000Z", inUse: true },
+    { id: "chrome:work@example.com", browser: "Chrome", label: "work@example.com", profile: "work@example.com", lastFocusedAt: "2026-11-29T09:00:00.000Z", inUse: false },
   ]);
   assert.match((await newest.callTool("tabs_list")).content[0].text, /a tab in home@example\.com/);
 

@@ -2,7 +2,8 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
-import { BROKER_SOCKET, HOSTS_DIR, hostSocketPath, STATE_DIR } from "./paths.mjs";
+import { addProfileNames } from "./profile-names.mjs";
+import { BROKER_SOCKET, browserDataDirectories, HOSTS_DIR, hostSocketPath, STATE_DIR } from "./paths.mjs";
 
 export const NOT_REACHABLE =
   "Agent Computer Use is not reachable. Check that Chrome is running with the Agent Computer Use extension enabled, then run `agent-computer-use doctor`.";
@@ -32,8 +33,8 @@ export function pingSocket(socketPath, timeoutMs = 1500) {
       try {
         const message = JSON.parse(buffered.slice(0, newline));
         if (message.error) throw new Error(message.error);
-        const { version = "", profile = "", label = "", browser = "", lastFocusedAt = 0 } = message.result ?? {};
-        finish(null, { socketPath, version, profile, label, browser, lastFocusedAt });
+        const { version = "", profile = "", label = "", browser = "", lastFocusedAt = 0, profileToken = "", extensionId = "" } = message.result ?? {};
+        finish(null, { socketPath, version, profile, label, browser, lastFocusedAt, profileToken, extensionId });
       } catch (error) {
         finish(error);
       }
@@ -69,7 +70,14 @@ function ownerIsGone(file) {
 //
 // On Windows a host's pipe is not a file, so the host leaves <pid>.pipe, and the pipe to connect to
 // is the one pipePath makes from that process id. The marker is deleted like a socket would be.
-export async function discoverHosts({ hostsDir = HOSTS_DIR, legacySocket = BROKER_SOCKET, timeoutMs = 1500, pipePath = (pid) => hostSocketPath(STATE_DIR, pid, "win32") } = {}) {
+export async function discoverHosts({
+  hostsDir = HOSTS_DIR,
+  legacySocket = BROKER_SOCKET,
+  timeoutMs = 1500,
+  pipePath = (pid) => hostSocketPath(STATE_DIR, pid, "win32"),
+  userDataDirs = browserDataDirectories(),
+  profileCache = path.join(STATE_DIR, "profile-cache.json"),
+} = {}) {
   // Each host as { file, endpoint }: the file that says it is there, and where to connect to it.
   const hostsIn = () => {
     try {
@@ -112,7 +120,7 @@ export async function discoverHosts({ hostsDir = HOSTS_DIR, legacySocket = BROKE
     const legacy = await probe({ file: legacySocket });
     if (legacy) hosts.push(legacy);
   }
-  return withIds(hosts);
+  return withIds(addProfileNames(hosts, { userDataDirs, cacheFile: profileCache }));
 }
 
 // Gives each host a name to pass to profile_use. It is the browser and the account email when
@@ -120,7 +128,7 @@ export async function discoverHosts({ hostsDir = HOSTS_DIR, legacySocket = BROKE
 // name (two browsers signed in to one account) or there is no email, it ends with a short code
 // made from the socket, such as "chrome#3fa2b1", which lasts as long as that host does.
 export function withIds(hosts) {
-  const name = ({ label, profile }) => label || profile;
+  const name = ({ label, profileName, profile }) => label || profileName || profile;
   const base = (host) => (name(host) ? `${host.browser || "browser"}:${name(host)}` : host.browser || "browser").toLowerCase().replace(/\s+/g, "-");
   const counts = new Map();
   for (const host of hosts) counts.set(base(host), (counts.get(base(host)) ?? 0) + 1);
@@ -130,9 +138,12 @@ export function withIds(hosts) {
   });
 }
 
-// What to call a host: the name the user gave the profile in the popup, else its account email.
-export function hostTitle({ label = "", profile = "" }) {
-  return label || profile;
+// What to call a host: the name the user gave the profile in the popup, else Chrome's name for the
+// profile with its account, else the account email.
+export function hostTitle({ label = "", profileName = "", profile = "" }) {
+  if (label) return label;
+  if (profileName && profile && profileName !== profile) return `${profileName} (${profile})`;
+  return profileName || profile;
 }
 
 // What would say that two answers come from the same profile, though Chrome has restarted since and
@@ -150,7 +161,7 @@ export function describeHost(host) {
 }
 
 // Chooses the host to use. With some text, an id that equals it wins. Otherwise only hosts whose
-// id, label, account email or browser name contain it qualify, whichever browser they belong to. Of the
+// id, label, Chrome's profile name, account email or browser name contain it qualify, whichever browser they belong to. Of the
 // candidates, the profile the user used most recently wins; a tie goes to the first in the list.
 // With list: false the error says only that the named profile is not connected. The other profiles
 // (their emails and names) are not for an agent that cannot switch profiles to learn.
@@ -159,7 +170,7 @@ export function pickHost(hosts, profileText = "", { list = true } = {}) {
   let candidates = hosts;
   if (wanted) {
     const exact = hosts.filter(({ id }) => id?.toLowerCase() === wanted);
-    candidates = exact.length ? exact : hosts.filter(({ id = "", label = "", profile = "", browser = "" }) => `${id}\n${label}\n${profile}\n${browser}`.toLowerCase().includes(wanted));
+    candidates = exact.length ? exact : hosts.filter(({ id = "", label = "", profileName = "", profile = "", browser = "" }) => `${id}\n${label}\n${profileName}\n${profile}\n${browser}`.toLowerCase().includes(wanted));
     if (candidates.length === 0 && !list) throw new Error("The profile AGENT_COMPUTER_USE_PROFILE names is not connected.");
     if (candidates.length === 0) {
       const available = hosts.map(describeHost).join("; ") || "none";

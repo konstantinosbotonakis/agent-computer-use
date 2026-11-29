@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Desktop, ensureHelper, stopKeepAwake } from "../src/desktop.mjs";
 import { describeHost, discoverHosts } from "../src/hosts.mjs";
 import {
+  browserDataDirectories,
   EXTENSION_ID,
   HOST_LAUNCHER,
   INSTALLED_EXTENSION_DIR,
@@ -27,22 +27,7 @@ const RUNS_FROM_NPM = PROJECT_DIR.split(path.sep).includes("node_modules");
 
 // Folders where Chromium-based browsers look for native messaging host manifests.
 function nativeHostDirectories() {
-  const home = os.homedir();
-  const browserDirectories =
-    process.platform === "darwin"
-      ? [
-          "Library/Application Support/Google/Chrome",
-          "Library/Application Support/Google/Chrome Beta",
-          "Library/Application Support/Google/Chrome Canary",
-          "Library/Application Support/Chromium",
-          "Library/Application Support/BraveSoftware/Brave-Browser",
-          "Library/Application Support/Microsoft Edge",
-        ]
-      : [".config/google-chrome", ".config/google-chrome-beta", ".config/chromium", ".config/BraveSoftware/Brave-Browser", ".config/microsoft-edge"];
-  return browserDirectories
-    .map((directory) => path.join(home, directory))
-    .filter((directory) => fs.existsSync(directory))
-    .map((directory) => path.join(directory, "NativeMessagingHosts"));
+  return browserDataDirectories().map((directory) => path.join(directory, "NativeMessagingHosts"));
 }
 
 // On Windows, browsers find native hosts through a registry key whose default value is the

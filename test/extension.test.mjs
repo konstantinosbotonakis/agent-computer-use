@@ -727,7 +727,7 @@ test("the user can name the profile in the popup, and agents see the name", asyn
   assert.deepEqual(await popupMessage(extension, { type: "set-label", label: "  Work   profile \n" }), { label: "Work profile" });
   assert.equal((await extension.send("ping")).result.label, "Work profile");
   assert.equal((await extension.popupStatus()).label, "Work profile");
-  assert.deepEqual(extension.state.storage, { profileLabel: "Work profile" });
+  assert.equal(extension.state.storage.profileLabel, "Work profile");
 });
 
 test("a profile name is kept short, and an empty name removes it", async () => {
@@ -735,7 +735,7 @@ test("a profile name is kept short, and an empty name removes it", async () => {
   const { label } = await popupMessage(extension, { type: "set-label", label: "n".repeat(500) });
   assert.equal(label.length, 60);
   assert.deepEqual(await popupMessage(extension, { type: "set-label", label: "   " }), { label: "" });
-  assert.deepEqual(extension.state.storage, {});
+  assert.equal("profileLabel" in extension.state.storage, false);
   assert.equal((await extension.send("ping")).result.label, "");
 });
 
@@ -747,4 +747,32 @@ test("ping still works when the extension cannot read its storage", async () => 
 
 test("the manifest asks for the storage permission that the profile name needs", () => {
   assert.ok(MANIFEST.permissions.includes("storage"));
+});
+
+test("ping carries a random token that stays the same, and the extension's own id", async () => {
+  const extension = loadExtension({ windows: [normalWindow(1)] });
+  const first = (await extension.send("ping")).result;
+  assert.match(first.profileToken, /^[0-9a-f-]{36}$/);
+  assert.equal(first.extensionId, "abcdefghijklmnopabcdefghijklmnop");
+  assert.equal((await extension.send("ping")).result.profileToken, first.profileToken, "the same each time");
+  assert.equal(extension.state.storage.profileToken, first.profileToken, "kept in this profile's storage");
+
+  const other = loadExtension({ windows: [normalWindow(1)] });
+  assert.notEqual((await other.send("ping")).result.profileToken, first.profileToken, "and different in another profile");
+});
+
+test("a token that was already kept is used again, and two pings at once make only one", async () => {
+  const kept = loadExtension({ windows: [normalWindow(1)] });
+  kept.state.storage.profileToken = "kept-token";
+  assert.equal((await kept.send("ping")).result.profileToken, "kept-token");
+
+  const racing = loadExtension({ windows: [normalWindow(1)] });
+  const [a, b] = await Promise.all([racing.send("ping"), racing.send("ping")]);
+  assert.equal(a.result.profileToken, b.result.profileToken);
+});
+
+test("without readable storage, ping says no token and the host goes without a profile name", async () => {
+  const extension = loadExtension({ windows: [normalWindow(1)] });
+  extension.state.storageFails = true;
+  assert.equal((await extension.send("ping")).result.profileToken, "");
 });

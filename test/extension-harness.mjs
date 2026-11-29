@@ -37,6 +37,7 @@ export function loadExtension({ windows = [], email = "me@example.com", identity
   const chrome = {
     runtime: {
       connectNative: () => port,
+      id: "abcdefghijklmnopabcdefghijklmnop",
       getManifest: () => MANIFEST,
       onStartup: event("startup"),
       onInstalled: event("installed"),
@@ -149,7 +150,7 @@ export function loadExtension({ windows = [], email = "me@example.com", identity
     },
   };
   const navigator = { userAgent, userAgentData: brands ? { brands: brands.map((brand) => ({ brand })) } : undefined, brave };
-  vm.runInNewContext(fs.readFileSync(BACKGROUND, "utf8"), { chrome, navigator, console, setTimeout: unrefTimeout, clearTimeout, Date, URL }, { filename: BACKGROUND });
+  vm.runInNewContext(fs.readFileSync(BACKGROUND, "utf8"), { chrome, navigator, console, setTimeout: unrefTimeout, clearTimeout, Date, URL, crypto: globalThis.crypto }, { filename: BACKGROUND });
 
   let nextId = 1;
   return {

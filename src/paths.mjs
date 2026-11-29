@@ -52,6 +52,23 @@ const VERSIONED_NODE_FOLDERS = [
   /[\\/]\.volta[\\/]tools[\\/]/,
 ];
 
+// The folder each Chromium-based browser keeps its profiles in, for the browsers that are installed.
+// install registers the native host in each, and the profile names are read from them.
+export function browserDataDirectories({ home = os.homedir(), platform = process.platform } = {}) {
+  const directories =
+    platform === "darwin"
+      ? [
+          "Library/Application Support/Google/Chrome",
+          "Library/Application Support/Google/Chrome Beta",
+          "Library/Application Support/Google/Chrome Canary",
+          "Library/Application Support/Chromium",
+          "Library/Application Support/BraveSoftware/Brave-Browser",
+          "Library/Application Support/Microsoft Edge",
+        ]
+      : [".config/google-chrome", ".config/google-chrome-beta", ".config/chromium", ".config/BraveSoftware/Brave-Browser", ".config/microsoft-edge"];
+  return directories.map((directory) => path.join(home, directory)).filter((directory) => fs.existsSync(directory));
+}
+
 // Quotes text for /bin/sh. Inside single quotes nothing is special except the quote itself.
 export function shellQuote(text) {
   return `'${text.replaceAll("'", `'\\''`)}'`;
