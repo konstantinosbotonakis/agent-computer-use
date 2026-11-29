@@ -61,6 +61,7 @@ let hostReady = false;
 let lastFocusedAt = 0;
 const tabOwners = new Map(); // tab id -> agent id
 const liveAgents = new Set(); // ids of the agents connected to the current host process
+const nonDiscardable = new Set(); // ids of the tabs that were marked autoDiscardable: false, to be put back
 const freshFor = new Map(); // tab id -> the agent that was last told the debugger had just attached
 const detachTimers = new Map(); // attached tab id -> idle detach timer
 const pendingAttaches = new Map(); // tab id -> attach promise
@@ -236,6 +237,9 @@ async function openTab(agent, { url, group, color, defaultColor }, isLive) {
   };
   if (!isLive()) await discard("The agent disconnected while the tab was opening, so the tab was closed.");
   tabOwners.set(tab.id, agent);
+  // Chrome can discard a background tab to save memory, which would end the debugger session. This
+  // only applies to tabs the agent opened. A tab the user lets it claim keeps the user's setting.
+  await chrome.tabs.update(tab.id, { autoDiscardable: false }).then(() => nonDiscardable.add(tab.id), () => {});
   try {
     if (group) await addToGroup(tab, group, color, defaultColor);
   } catch (error) {
@@ -257,6 +261,7 @@ async function claimTab(agent, { tabId }, isLive) {
 
 async function closeTab(agent, { tabId }) {
   requireOwnedTab(agent, tabId);
+  nonDiscardable.delete(tabId); // it is about to be gone, so there is nothing to put back
   releaseTab(tabId);
   await chrome.tabs.remove(tabId);
   return { closed: tabId };
@@ -340,6 +345,8 @@ async function sendCommand(agent, { tabId, method, params }) {
 }
 
 function releaseTab(tabId) {
+  // The tab is the user's again, and Chrome may discard it to save memory, as it does any tab.
+  if (nonDiscardable.delete(tabId)) chrome.tabs.update(tabId, { autoDiscardable: true }).catch(() => {});
   detachTab(tabId);
   tabOwners.delete(tabId);
   freshFor.delete(tabId);
@@ -417,6 +424,7 @@ chrome.tabGroups.onRemoved.addListener((group) => {
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
+  nonDiscardable.delete(tabId);
   notifyOwner(tabId, "tab.closed");
   releaseTab(tabId);
 });

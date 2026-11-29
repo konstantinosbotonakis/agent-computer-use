@@ -570,3 +570,60 @@ test("a command is refused when the tab has moved to a page agents may not contr
   tab.pendingUrl = "";
   assert.equal((await extension.send("cdp.send", { tabId, method: "Runtime.evaluate", params: {} })).error, undefined);
 });
+
+const updates = (extension) => extension.calls.filter(([name]) => name === "tabs.update").map(([, id, properties]) => [id, properties]);
+
+test("tabs an agent opens are kept from being discarded, and tabs it claims are left as they are", async () => {
+  const extension = loadExtension({ windows: [normalWindow(1)] });
+  const { result } = await extension.send("tabs.open", { url: "https://example.com" });
+  assert.deepEqual(updates(extension), [[result.tabId, { autoDiscardable: false }]]);
+
+  extension.state.tabs.push({ id: 50, windowId: 1, url: "https://example.org" });
+  await extension.send("tabs.claim", { tabId: 50 });
+  assert.equal(updates(extension).length, 1, "the user's own tab was not changed");
+});
+
+test("a tab still opens when Chrome refuses to change its discard setting", async () => {
+  const extension = loadExtension({ windows: [normalWindow(1)] });
+  extension.state.failUpdate = true;
+  assert.ok((await extension.send("tabs.open", { url: "https://example.com", group: "Task" })).result.tabId);
+});
+
+test("a tab the agent lets go of can be discarded by Chrome again", async () => {
+  const extension = loadExtension({ windows: [normalWindow(1)] });
+  const first = (await extension.send("tabs.open", { url: "https://example.com" }, 1)).result.tabId;
+  const second = (await extension.send("tabs.open", { url: "https://example.com/two" }, 2)).result.tabId;
+  const third = (await extension.send("tabs.open", { url: "https://example.com/three" }, 3)).result.tabId;
+  const puts = () => updates(extension).filter(([, properties]) => properties.autoDiscardable === true).map(([id]) => id);
+  assert.deepEqual(puts(), []);
+
+  extension.disconnectAgent(1); // the agent goes away
+  assert.deepEqual(puts(), [first]);
+  await new Promise((resolve) => extension.listeners.popup({ type: "release-all" }, {}, resolve)); // the user lets go of the rest
+  assert.deepEqual(puts().sort(), [first, second, third].sort());
+});
+
+test("closing a tab, or the user closing it, has no setting to put back", async () => {
+  const extension = loadExtension({ windows: [normalWindow(1)] });
+  const closed = (await extension.send("tabs.open", { url: "https://example.com" })).result.tabId;
+  const byUser = (await extension.send("tabs.open", { url: "https://example.com/two" })).result.tabId;
+  await extension.send("tabs.close", { tabId: closed });
+  extension.fire.tabRemoved(byUser);
+  extension.disconnectAgent(1);
+  assert.deepEqual(updates(extension).filter(([, properties]) => properties.autoDiscardable === true), []);
+});
+
+test("a tab the user let the agent claim is never marked, so there is nothing to put back", async () => {
+  const extension = loadExtension({ windows: [normalWindow(1)] });
+  extension.state.tabs.push({ id: 50, windowId: 1, url: "https://example.org" });
+  await extension.send("tabs.claim", { tabId: 50 });
+  extension.disconnectAgent(1);
+  assert.deepEqual(updates(extension), []);
+});
+
+test("when the host goes away every tab is released, and put back", async () => {
+  const extension = loadExtension({ windows: [normalWindow(1)] });
+  const tabId = (await extension.send("tabs.open", { url: "https://example.com" })).result.tabId;
+  extension.listeners["host.disconnect"]();
+  assert.deepEqual(updates(extension).at(-1), [tabId, { autoDiscardable: true }]);
+});

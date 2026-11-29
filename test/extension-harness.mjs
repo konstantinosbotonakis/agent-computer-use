@@ -103,6 +103,7 @@ export function loadExtension({ windows = [], email = "me@example.com", identity
       },
       update: async (id, properties) => {
         record("tabs.update", id, properties);
+        if (state.failUpdate) throw new Error("Tabs cannot be edited right now");
         Object.assign(await chrome.tabs.get(id), properties);
       },
       create: async (options) => {
