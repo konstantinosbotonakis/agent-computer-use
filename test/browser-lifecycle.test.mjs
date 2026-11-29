@@ -31,3 +31,89 @@ test("only a stop by the user is remembered: other releases and closing the tab 
   broker.emit("tab.closed", { tabId: 8 });
   assert.match(await browser.evaluate(8, { expression: "1" }), /Title/, "closing the tab forgets the stop");
 });
+
+// A broker whose next tabs.attach is fresh when attachFresh is true, and whose page scripts can be
+// answered by name: pageScript.locateElement = (args) => ({ error: ... }).
+function pageBroker() {
+  const control = { attachFresh: false, pageScript: {} };
+  const broker = createFakeBroker({
+    ops: { "tabs.attach": () => ({ fresh: control.attachFresh }) },
+    cdp: {
+      "Runtime.evaluate": ({ expression }) => {
+        const name = ["snapshotPage", "locateElement", "describePage"].find((candidate) => expression.includes(`function ${candidate}`));
+        const answer = control.pageScript[name]?.() ?? (name === "snapshotPage" ? { text: "Page: T", refCount: 1 } : { title: "Title", url: "https://example.com/" });
+        return { result: { value: answer } };
+      },
+    },
+  });
+  return { broker, browser: new Browser(broker), control };
+}
+
+const dialogOpening = { type: "alert", message: "Hello", defaultPrompt: "" };
+
+test("a fresh attach forgets a dialog and the loading state from before", async () => {
+  const { broker, browser, control } = pageBroker();
+  await browser.claimTab(5);
+  broker.cdpEvent(5, "Page.javascriptDialogOpening", dialogOpening);
+  await assert.rejects(browser.evaluate(5, { expression: "1" }), /A JavaScript alert is open/);
+
+  control.attachFresh = true;
+  assert.match(await browser.evaluate(5, { expression: "1" }), /Title/, "the dialog is not remembered after the debugger attached again");
+
+  broker.cdpEvent(5, "Page.frameStartedLoading", { frameId: "main-frame" });
+  control.attachFresh = true;
+  const started = Date.now();
+  await browser.click(5, { ref: "e1" });
+  assert.ok(Date.now() - started < 2000, "a click does not wait for a load that the debugger never saw finish");
+});
+
+test("a fresh attach clears console messages, because enabling the domains replays them", async () => {
+  const { broker, browser, control } = pageBroker();
+  await browser.claimTab(5);
+  broker.cdpEvent(5, "Log.entryAdded", { entry: { level: "warning", text: "old news" } });
+  assert.match(await browser.consoleMessages(5, {}), /old news/);
+
+  control.attachFresh = true;
+  assert.match(await browser.consoleMessages(5, {}), /No console messages/);
+  const enableOrder = broker.commands().map(([method]) => method).filter((method) => /enable$/.test(method));
+  assert.deepEqual(enableOrder.slice(-4), ["Page.enable", "Runtime.enable", "Log.enable", "Network.enable"]);
+});
+
+test("handle_dialog stops remembering a dialog that is already gone, but keeps it after other failures", async () => {
+  const { broker, browser } = pageBroker();
+  await browser.claimTab(5);
+  broker.cdpEvent(5, "Page.javascriptDialogOpening", dialogOpening);
+  const failures = [new Error("No dialog is showing"), new Error("Timed out")];
+  broker.request = ((request) => (op, params) => (params?.method === "Page.handleJavaScriptDialog" ? Promise.reject(failures.shift()) : request(op, params)))(broker.request.bind(broker));
+
+  assert.equal(await browser.handleDialog(5, { accept: true }), "No dialog is open.");
+  assert.match(await browser.evaluate(5, { expression: "1" }), /Title/, "so other tools work again");
+
+  broker.cdpEvent(5, "Page.javascriptDialogOpening", dialogOpening);
+  await assert.rejects(browser.handleDialog(5, { accept: true }), /Timed out/);
+  await assert.rejects(browser.evaluate(5, { expression: "1" }), /A JavaScript alert is open/, "the dialog may still be open");
+});
+
+test("an error about a lost reference says when the connection to the tab was reset", async () => {
+  const { browser, control } = pageBroker();
+  await browser.claimTab(5);
+  await browser.snapshot(5);
+  control.pageScript.locateElement = () => ({ error: "Element e1 is not on the page any more. Take a new snapshot." });
+
+  await assert.rejects(browser.click(5, { ref: "e1" }), (error) => error.message.endsWith("Take a new snapshot.") && !/reset/.test(error.message));
+
+  control.attachFresh = true;
+  await assert.rejects(browser.click(5, { ref: "e1" }), /Take a new snapshot\. The connection to this tab was reset since that snapshot/);
+
+  control.attachFresh = false;
+  await browser.snapshot(5);
+  await assert.rejects(browser.click(5, { ref: "e1" }), (error) => !/reset/.test(error.message), "a new snapshot starts clean");
+});
+
+test("a reset before any snapshot adds no note", async () => {
+  const { browser, control } = pageBroker();
+  await browser.claimTab(5);
+  control.attachFresh = true;
+  control.pageScript.locateElement = () => ({ error: "Element e1 is not on the page any more. Take a new snapshot." });
+  await assert.rejects(browser.click(5, { ref: "e1" }), (error) => !/reset/.test(error.message));
+});

@@ -47,6 +47,8 @@ class TabState {
   mainFrameId = null;
   loading = false;
   dialog = null;
+  snapshotTaken = false;
+  refsLostByReattach = false;
   consoleMessages = [];
   networkRequests = new Map(); // request id -> summary
   loadWaiters = [];
@@ -184,7 +186,14 @@ export class Browser {
     const state = this.#state(tabId);
     const { fresh } = await this.#broker.request("tabs.attach", { tabId });
     if (fresh) {
+      // Everything the page did while the debugger was off is unknown, and the isolated world with
+      // the snapshot's references is gone. Runtime.enable and Log.enable replay what the page
+      // logged earlier, so start the list again and let them fill it.
       state.worldContextId = null;
+      state.dialog = null;
+      state.loading = false;
+      state.consoleMessages = [];
+      if (state.snapshotTaken) state.refsLostByReattach = true;
       await this.cdp(tabId, "Page.enable");
       await this.cdp(tabId, "Runtime.enable");
       await this.cdp(tabId, "Log.enable");
@@ -227,7 +236,7 @@ export class Browser {
           throw new Error(response.exceptionDetails.exception?.description ?? response.exceptionDetails.text);
         }
         const value = response.result.value;
-        if (value?.error) throw new Error(value.error);
+        if (value?.error) throw new Error(this.#withResetNote(tabId, value.error));
         return value;
       } catch (error) {
         // The isolated world disappears when the page navigates; create a new one once.
@@ -238,6 +247,13 @@ export class Browser {
         throw error;
       }
     }
+  }
+
+  // References live in the isolated world, which a new attach replaces. Say so, so the agent does
+  // not think the page changed under it.
+  #withResetNote(tabId, message) {
+    if (!this.#state(tabId).refsLostByReattach || !/Take a new snapshot/.test(message)) return message;
+    return `${message} The connection to this tab was reset since that snapshot (the debugger detached after a quiet spell, or was attached again), which clears every reference.`;
   }
 
   async #waitForDocument(tabId, { leaveBlank }) {
@@ -362,6 +378,9 @@ export class Browser {
   async snapshot(tabId) {
     await this.#ready(tabId);
     const { text } = await this.#runInPage(tabId, snapshotPage, { maxLength: SNAPSHOT_MAX_LENGTH });
+    const state = this.#state(tabId);
+    state.snapshotTaken = true;
+    state.refsLostByReattach = false;
     return text;
   }
 
@@ -495,7 +514,14 @@ export class Browser {
     const state = await this.#ready(tabId, { allowDialog: true });
     if (!state.dialog) return "No dialog is open.";
     const { type, message } = state.dialog;
-    await this.cdp(tabId, "Page.handleJavaScriptDialog", { accept, promptText });
+    try {
+      await this.cdp(tabId, "Page.handleJavaScriptDialog", { accept, promptText });
+    } catch (error) {
+      // The page closed it first, or the debugger missed the closing event.
+      if (!/no dialog/i.test(error.message)) throw error;
+      state.dialog = null;
+      return "No dialog is open.";
+    }
     state.dialog = null;
     return `${accept ? "Accepted" : "Dismissed"} the JavaScript ${type} "${message}".`;
   }
