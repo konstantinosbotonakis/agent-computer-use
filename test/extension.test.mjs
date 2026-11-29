@@ -279,13 +279,13 @@ test("only the listed operations can be asked for, not what every object has", a
 test("the popup says connected only after the host has answered", async () => {
   const extension = loadExtension({ windows: [normalWindow(1)] });
   assert.deepEqual(extension.hostMessages, [{ op: "host.ping" }], "the extension asks the host if it is there");
-  assert.deepEqual(await extension.popupStatus(), { hostConnected: false, hostConnecting: true, controlledTabs: [], attachedTabs: [] });
+  assert.deepEqual(await extension.popupStatus(), { hostConnected: false, hostConnecting: true, controlledTabs: [], attachedTabs: [], label: "" });
 
   extension.listeners["host.message"]({ op: "host.pong" });
-  assert.deepEqual(await extension.popupStatus(), { hostConnected: true, hostConnecting: false, controlledTabs: [], attachedTabs: [] });
+  assert.deepEqual(await extension.popupStatus(), { hostConnected: true, hostConnecting: false, controlledTabs: [], attachedTabs: [], label: "" });
 
   extension.listeners["host.disconnect"]();
-  assert.deepEqual(await extension.popupStatus(), { hostConnected: false, hostConnecting: false, controlledTabs: [], attachedTabs: [] });
+  assert.deepEqual(await extension.popupStatus(), { hostConnected: false, hostConnecting: false, controlledTabs: [], attachedTabs: [], label: "" });
 });
 
 test("a request from an agent also shows the host is there, for a host that does not answer pings", async () => {
@@ -715,4 +715,36 @@ test("an event named like something every object has is dropped, not run", async
   const tabId = await attachedTab(extension);
   for (const method of ["constructor", "toString", "__proto__", "hasOwnProperty"]) extension.fire.event(tabId, method, {});
   assert.deepEqual(cdpEvents(extension), []);
+});
+
+const popupMessage = (extension, message) => new Promise((resolve) => extension.listeners.popup(message, {}, (response) => resolve(JSON.parse(JSON.stringify(response)))));
+
+test("the user can name the profile in the popup, and agents see the name", async () => {
+  const extension = loadExtension({ windows: [normalWindow(1)] });
+  assert.equal((await extension.send("ping")).result.label, "");
+  assert.equal((await extension.popupStatus()).label, "");
+
+  assert.deepEqual(await popupMessage(extension, { type: "set-label", label: "  Work   profile \n" }), { label: "Work profile" });
+  assert.equal((await extension.send("ping")).result.label, "Work profile");
+  assert.equal((await extension.popupStatus()).label, "Work profile");
+  assert.deepEqual(extension.state.storage, { profileLabel: "Work profile" });
+});
+
+test("a profile name is kept short, and an empty name removes it", async () => {
+  const extension = loadExtension({ windows: [normalWindow(1)] });
+  const { label } = await popupMessage(extension, { type: "set-label", label: "n".repeat(500) });
+  assert.equal(label.length, 60);
+  assert.deepEqual(await popupMessage(extension, { type: "set-label", label: "   " }), { label: "" });
+  assert.deepEqual(extension.state.storage, {});
+  assert.equal((await extension.send("ping")).result.label, "");
+});
+
+test("ping still works when the extension cannot read its storage", async () => {
+  const extension = loadExtension({ windows: [normalWindow(1)] });
+  extension.state.storageFails = true;
+  assert.equal((await extension.send("ping")).result.label, "");
+});
+
+test("the manifest asks for the storage permission that the profile name needs", () => {
+  assert.ok(MANIFEST.permissions.includes("storage"));
 });

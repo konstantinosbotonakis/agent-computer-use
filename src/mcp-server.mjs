@@ -62,7 +62,7 @@ export async function startMcpServer() {
 
   tool(
     "profiles_list",
-    "List the browser profiles that are connected (Chrome, Brave, Edge and so on, each profile with the extension), with an id, the browser, the account email, when the user last used it and which one you are working in. You start in the profile the user used last, unless AGENT_COMPUTER_USE_PROFILE names another. Read-only.",
+    "List the browser profiles that are connected (Chrome, Brave, Edge and so on, each profile with the extension), with an id, the browser, the name the user gave the profile, the account email, when the user last used it and which one you are working in. You start in the profile the user used last, unless AGENT_COMPUTER_USE_PROFILE names another. Read-only.",
     {},
     async () =>
       JSON.stringify(
@@ -70,6 +70,7 @@ export async function startMcpServer() {
         (await browser.listProfiles()).filter((host) => profileSwitchAllowed || host.inUse).map((host) => ({
           id: host.id,
           browser: host.browser || null,
+          label: host.label || null,
           profile: host.profile || null,
           lastFocusedAt: host.lastFocusedAt ? new Date(host.lastFocusedAt).toISOString() : null,
           inUse: host.inUse,
@@ -79,7 +80,7 @@ export async function startMcpServer() {
       ),
   );
 
-  const profileText = z.string().trim().min(1).describe("Part of the browser name, the account email or an id from profiles_list. Not case sensitive.");
+  const profileText = z.string().trim().min(1).describe("Part of the browser name, the name the user gave the profile, the account email or an id from profiles_list. Not case sensitive.");
   if (profileSwitchAllowed) {
     tool(
       "profile_use",

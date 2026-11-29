@@ -398,6 +398,24 @@ function browserName() {
   return "Chrome";
 }
 
+const LABEL_LIMIT = 60;
+
+// The name the user gave this profile in the popup, which agents see when they choose.
+async function readLabel() {
+  try {
+    return (await chrome.storage.local.get("profileLabel")).profileLabel ?? "";
+  } catch {
+    return "";
+  }
+}
+
+async function setLabel(text) {
+  const label = String(text ?? "").replace(/\s+/g, " ").trim().slice(0, LABEL_LIMIT);
+  if (label) await chrome.storage.local.set({ profileLabel: label });
+  else await chrome.storage.local.remove("profileLabel");
+  return label;
+}
+
 // Tells an agent which profile this extension runs in. The email is empty when the profile is
 // not signed in to Chrome.
 async function ping() {
@@ -410,6 +428,7 @@ async function ping() {
   return {
     version: chrome.runtime.getManifest().version,
     profile: email,
+    label: await readLabel(),
     browser: browserName(),
     lastFocusedAt,
   };
@@ -472,12 +491,19 @@ chrome.windows.onFocusChanged.addListener(async (windowId) => {
 // The popup asks for status and can release every agent tab at once.
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === "status") {
-    sendResponse({
-      hostConnected: hostReady,
-      hostConnecting: hostPort !== null && !hostReady,
-      controlledTabs: [...tabOwners.keys()],
-      attachedTabs: [...detachTimers.keys()],
-    });
+    readLabel().then((label) =>
+      sendResponse({
+        hostConnected: hostReady,
+        hostConnecting: hostPort !== null && !hostReady,
+        controlledTabs: [...tabOwners.keys()],
+        attachedTabs: [...detachTimers.keys()],
+        label,
+      }),
+    );
+    return true; // the answer comes later
+  } else if (message.type === "set-label") {
+    setLabel(message.label).then((label) => sendResponse({ label }));
+    return true;
   } else if (message.type === "release-all") {
     for (const tabId of [...tabOwners.keys()]) {
       notifyOwner(tabId, "tab.released");

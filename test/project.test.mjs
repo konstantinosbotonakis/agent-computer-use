@@ -84,7 +84,7 @@ const HOST_FILES = JSON.parse(read("bin/agent-computer-use.mjs").match(/const HO
 
 // Each permission changes what Chrome asks users to accept and what the Chrome Web Store reviews.
 // Change this list only together with PRIVACY.md and docs/chrome-web-store.md, after review.
-const REVIEWED_PERMISSIONS = ["debugger", "identity", "identity.email", "nativeMessaging", "tabGroups", "tabs"];
+const REVIEWED_PERMISSIONS = ["debugger", "identity", "identity.email", "nativeMessaging", "storage", "tabGroups", "tabs"];
 const UNREVIEWED_MANIFEST_KEYS = [
   "host_permissions",
   "optional_permissions",

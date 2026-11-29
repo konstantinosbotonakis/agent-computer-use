@@ -48,8 +48,8 @@ test("the MCP server finds each profile's host, uses the newest, and honours AGE
   t.after(newest.stop);
   const listed = byId(JSON.parse((await newest.callTool("profiles_list")).content[0].text));
   assert.deepEqual(listed, [
-    { id: "brave:home@example.com", browser: "Brave", profile: "home@example.com", lastFocusedAt: "2026-11-29T10:00:00.000Z", inUse: true },
-    { id: "chrome:work@example.com", browser: "Chrome", profile: "work@example.com", lastFocusedAt: "2026-11-29T09:00:00.000Z", inUse: false },
+    { id: "brave:home@example.com", browser: "Brave", label: null, profile: "home@example.com", lastFocusedAt: "2026-11-29T10:00:00.000Z", inUse: true },
+    { id: "chrome:work@example.com", browser: "Chrome", label: null, profile: "work@example.com", lastFocusedAt: "2026-11-29T09:00:00.000Z", inUse: false },
   ]);
   assert.match((await newest.callTool("tabs_list")).content[0].text, /a tab in home@example\.com/);
 
@@ -154,4 +154,24 @@ test("with switching turned off, a profile that is not connected is reported wit
   t.after(open.stop);
   const listing = (await open.callTool("tabs_list")).content[0].text;
   for (const expected of [/work@example\.com in Chrome/, /home@example\.com in Brave/, /profile_use/]) assert.match(listing, expected);
+});
+
+test("a profile the user named is listed and chosen by that name", async (t) => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "acu-"));
+  const profiles = [
+    await startProfile(stateDir, { profile: "", label: "Client work", browser: "Chrome", lastFocusedAt: 2000 }),
+    await startProfile(stateDir, { profile: "", label: "", browser: "Chrome", lastFocusedAt: 1000 }),
+  ];
+  t.after(() => {
+    for (const { host } of profiles) host.kill();
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  });
+  const client = await startMcpClient({ AGENT_COMPUTER_USE_HOME: stateDir });
+  t.after(client.stop);
+  const listed = JSON.parse((await client.callTool("profiles_list")).content[0].text);
+  assert.equal(listed.some((entry) => entry.label === "Client work"), true);
+  assert.equal(listed.map((entry) => entry.id).some((id) => id === "chrome:client-work"), true);
+
+  const result = await client.callTool("profile_use", { match: "client" });
+  assert.match(result.content[0].text, /^Now working in Client work in Chrome \(id chrome:client-work\)/);
 });

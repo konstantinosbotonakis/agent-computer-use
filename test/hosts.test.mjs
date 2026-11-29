@@ -157,7 +157,7 @@ test("discoverHosts fills in the profile fields for an extension that only repor
   const state = tempState(t);
   await state.listen(path.join(state.hostsDir, "1.sock"), { version: "0.2.1" });
   const socketPath = path.join(state.hostsDir, "1.sock");
-  assert.deepEqual(await discoverHosts(state), withIds([{ socketPath, version: "0.2.1", profile: "", browser: "", lastFocusedAt: 0 }]));
+  assert.deepEqual(await discoverHosts(state), withIds([{ socketPath, version: "0.2.1", profile: "", label: "", browser: "", lastFocusedAt: 0 }]));
 });
 
 test("discoverHosts falls back to the old broker.sock only when no host has its own socket", async (t) => {
@@ -294,4 +294,32 @@ test("a socket that is not yet listening is not offered, and its host's temporar
   assert.deepEqual(hosts.map((found) => path.basename(found.socketPath)), ["1.sock"]);
   assert.equal(fs.existsSync(starting), true);
   assert.ok(live);
+});
+
+test("a name the user gave a profile is what hosts are called, and what they are matched by", () => {
+  const hosts = withIds([
+    { ...host("me@example.com", "Chrome", 100), label: "Work" },
+    { ...host("me@example.com", "Chrome", 300), label: "Home" },
+    { ...host("", "Brave", 200), label: "Side project" },
+    host("plain@example.com", "Edge", 50),
+  ]);
+  assert.deepEqual(
+    hosts.map((found) => found.id),
+    ["chrome:work", "chrome:home", "brave:side-project", "edge:plain@example.com"],
+  );
+  assert.equal(describeHost(hosts[0]), "Work in Chrome (id chrome:work)");
+  assert.equal(describeHost(hosts[3]), "plain@example.com in Edge (id edge:plain@example.com)");
+  assert.equal(pickHost(hosts, "work").label, "Work");
+  assert.equal(pickHost(hosts, "SIDE").browser, "Brave");
+  assert.equal(pickHost(hosts, "me@example.com").label, "Home", "the account still matches, and the newest of the two wins");
+  assert.equal(pickHost(hosts, "chrome:work").label, "Work");
+});
+
+test("two profiles with the same name in one browser are told apart by a code", () => {
+  const [first, second] = withIds([
+    { ...host("a@example.com", "Chrome", 1, "/hosts/1.sock"), label: "Work" },
+    { ...host("b@example.com", "Chrome", 2, "/hosts/2.sock"), label: "Work" },
+  ]);
+  assert.match(first.id, /^chrome:work#[0-9a-f]{6}$/);
+  assert.notEqual(first.id, second.id);
 });

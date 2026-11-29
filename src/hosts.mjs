@@ -32,8 +32,8 @@ export function pingSocket(socketPath, timeoutMs = 1500) {
       try {
         const message = JSON.parse(buffered.slice(0, newline));
         if (message.error) throw new Error(message.error);
-        const { version = "", profile = "", browser = "", lastFocusedAt = 0 } = message.result ?? {};
-        finish(null, { socketPath, version, profile, browser, lastFocusedAt });
+        const { version = "", profile = "", label = "", browser = "", lastFocusedAt = 0 } = message.result ?? {};
+        finish(null, { socketPath, version, profile, label, browser, lastFocusedAt });
       } catch (error) {
         finish(error);
       }
@@ -120,13 +120,19 @@ export async function discoverHosts({ hostsDir = HOSTS_DIR, legacySocket = BROKE
 // name (two browsers signed in to one account) or there is no email, it ends with a short code
 // made from the socket, such as "chrome#3fa2b1", which lasts as long as that host does.
 export function withIds(hosts) {
-  const base = ({ browser, profile }) => (profile ? `${browser || "browser"}:${profile}` : browser || "browser").toLowerCase().replace(/\s+/g, "-");
+  const name = ({ label, profile }) => label || profile;
+  const base = (host) => (name(host) ? `${host.browser || "browser"}:${name(host)}` : host.browser || "browser").toLowerCase().replace(/\s+/g, "-");
   const counts = new Map();
   for (const host of hosts) counts.set(base(host), (counts.get(base(host)) ?? 0) + 1);
   return hosts.map((host) => {
-    const unique = host.profile && counts.get(base(host)) === 1;
+    const unique = name(host) && counts.get(base(host)) === 1;
     return { ...host, id: unique ? base(host) : `${base(host)}#${crypto.createHash("sha1").update(host.socketPath).digest("hex").slice(0, 6)}` };
   });
+}
+
+// What to call a host: the name the user gave the profile in the popup, else its account email.
+export function hostTitle({ label = "", profile = "" }) {
+  return label || profile;
 }
 
 // What would say that two answers come from the same profile, though Chrome has restarted since and
@@ -139,12 +145,12 @@ export function hostKey(host) {
   return `profile:${[host.browser, host.profile, host.label, host.extensionId].map((part) => part ?? "").join("|")}`;
 }
 
-export function describeHost({ profile, browser, id }) {
-  return `${profile || "no signed-in account"} in ${browser || "an unknown browser"}${id ? ` (id ${id})` : ""}`;
+export function describeHost(host) {
+  return `${hostTitle(host) || "no signed-in account"} in ${host.browser || "an unknown browser"}${host.id ? ` (id ${host.id})` : ""}`;
 }
 
 // Chooses the host to use. With some text, an id that equals it wins. Otherwise only hosts whose
-// id, account email or browser name contain it qualify, whichever browser they belong to. Of the
+// id, label, account email or browser name contain it qualify, whichever browser they belong to. Of the
 // candidates, the profile the user used most recently wins; a tie goes to the first in the list.
 // With list: false the error says only that the named profile is not connected. The other profiles
 // (their emails and names) are not for an agent that cannot switch profiles to learn.
@@ -153,7 +159,7 @@ export function pickHost(hosts, profileText = "", { list = true } = {}) {
   let candidates = hosts;
   if (wanted) {
     const exact = hosts.filter(({ id }) => id?.toLowerCase() === wanted);
-    candidates = exact.length ? exact : hosts.filter(({ id = "", profile, browser }) => `${id}\n${profile}\n${browser}`.toLowerCase().includes(wanted));
+    candidates = exact.length ? exact : hosts.filter(({ id = "", label = "", profile = "", browser = "" }) => `${id}\n${label}\n${profile}\n${browser}`.toLowerCase().includes(wanted));
     if (candidates.length === 0 && !list) throw new Error("The profile AGENT_COMPUTER_USE_PROFILE names is not connected.");
     if (candidates.length === 0) {
       const available = hosts.map(describeHost).join("; ") || "none";

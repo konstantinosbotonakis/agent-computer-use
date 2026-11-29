@@ -7,7 +7,7 @@ Agent Computer Use is a Chrome extension plus a small program that runs on your 
 The extension works only when coding agents on your computer ask it to. It handles:
 
 - **Tab details:** the title, URL and tab group of your open tabs, when an agent asks for the tab list.
-- **Profile details:** the email address of the account your Chrome profile is signed in to (if any), the browser's name and when you last used one of its windows. The extension reads the email with Chrome's identity permission. Agents use these to tell several profiles apart and to work in the one you used last.
+- **Profile details:** the email address of the account your Chrome profile is signed in to (if any), the browser's name and when you last used one of its windows. The extension reads the email with Chrome's identity permission. The extension also keeps the name you give the profile in its popup, in Chrome's extension storage on your computer. Agents use these to tell several profiles apart and to work in the one you used last.
 - **Website content:** the text, page structure, screenshots, console messages and network request details of tabs that an agent opened or that you asked it to use.
 - **Input you ask an agent to make:** text the agent types and the clicks and key presses it sends to those tabs.
 

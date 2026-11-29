@@ -16,7 +16,7 @@ export function loadExtension({ windows = [], email = "me@example.com", identity
   const record = (...call) => calls.push(JSON.parse(JSON.stringify(call)));
   const listeners = {};
   const hostMessages = [];
-  const state = { windows: [...windows], tabs: [], groups: [], nextId: 100, cdpResults: {} };
+  const state = { windows: [...windows], tabs: [], groups: [], nextId: 100, cdpResults: {}, storage: {} };
   const attachGates = [];
   // hold: ["create", "get"] makes tabs.create and tabs.get wait until the test calls release(name).
   const gates = {};
@@ -41,6 +41,16 @@ export function loadExtension({ windows = [], email = "me@example.com", identity
       onStartup: event("startup"),
       onInstalled: event("installed"),
       onMessage: event("popup"),
+    },
+    storage: {
+      local: {
+        get: async (keys) => {
+          if (state.storageFails) throw new Error("storage unavailable");
+          return Object.fromEntries([].concat(keys).filter((key) => key in state.storage).map((key) => [key, state.storage[key]]));
+        },
+        set: async (items) => Object.assign(state.storage, JSON.parse(JSON.stringify(items))),
+        remove: async (keys) => [].concat(keys).forEach((key) => delete state.storage[key]),
+      },
     },
     identity: {
       getProfileUserInfo: async (options) => {

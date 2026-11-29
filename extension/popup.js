@@ -2,6 +2,8 @@ const hostLine = document.getElementById("host");
 const summaryLine = document.getElementById("summary");
 const tabList = document.getElementById("tabs");
 const releaseButton = document.getElementById("release");
+const nameForm = document.getElementById("name");
+const labelInput = document.getElementById("label");
 
 async function render() {
   const status = await chrome.runtime.sendMessage({ type: "status" });
@@ -24,11 +26,18 @@ async function render() {
     tabList.append(item);
   }
   releaseButton.hidden = status.controlledTabs.length === 0;
+  if (document.activeElement !== labelInput) labelInput.value = status.label ?? "";
 }
 
 releaseButton.addEventListener("click", async () => {
   await chrome.runtime.sendMessage({ type: "release-all" });
   render();
+});
+
+nameForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const { label } = await chrome.runtime.sendMessage({ type: "set-label", label: labelInput.value });
+  labelInput.value = label;
 });
 
 render();
