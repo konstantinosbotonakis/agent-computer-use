@@ -334,8 +334,10 @@ export function selectOptions({ ref, values }) {
   return { selected: chosen };
 }
 
-export function readPageText() {
-  return document.body?.innerText ?? "";
+// Whether the page shows each text, checked here so the page's text does not travel to the agent.
+export function pageHasText({ text, textGone }) {
+  const pageText = document.body?.innerText ?? "";
+  return { hasText: Boolean(text) && pageText.includes(text), hasTextGone: Boolean(textGone) && pageText.includes(textGone) };
 }
 
 export function scrollPage({ pixels }) {

@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { describeHost } from "./hosts.mjs";
 import { parseKeyCombo } from "./keys.mjs";
-import { describePage, focusElement, locateElement, readPageText, scrollPage, selectOptions, snapshotPage } from "./page-scripts.mjs";
+import { describePage, focusElement, locateElement, pageHasText, scrollPage, selectOptions, snapshotPage } from "./page-scripts.mjs";
 
 const SNAPSHOT_MAX_LENGTH = 40_000;
 const CONSOLE_LIMIT = 500;
@@ -566,9 +566,9 @@ export class Browser {
     }
     const deadline = Date.now() + 15_000;
     while (Date.now() < deadline) {
-      const pageText = await this.#runInPage(tabId, readPageText);
-      if (text && pageText.includes(text)) return `"${text}" is on the page.`;
-      if (textGone && !pageText.includes(textGone)) return `"${textGone}" is no longer on the page.`;
+      const { hasText, hasTextGone } = await this.#runInPage(tabId, pageHasText, { text, textGone });
+      if (text && hasText) return `"${text}" is on the page.`;
+      if (textGone && !hasTextGone) return `"${textGone}" is no longer on the page.`;
       await sleep(300);
     }
     throw new Error(`Timed out after 15 seconds waiting for ${text ? `"${text}" to appear` : `"${textGone}" to disappear`}.`);
