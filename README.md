@@ -38,7 +38,7 @@ After upgrading the package, run `install` again and reload the extension. `doct
 
 ## Add it to your agent
 
-The MCP server is `npx -y @csltd/agent-computer-use mcp`. Use the full path to `npx` if your agent does not inherit your shell's `PATH`. On Windows, `npx` is a `.cmd` script that most agents can only start through `cmd`, so use `cmd` as the command and put `/c`, `npx` in front of the arguments, for example `claude mcp add -s user agent-computer-use -- cmd /c npx -y @csltd/agent-computer-use mcp`.
+The MCP server is `npx -y @csltd/agent-computer-use mcp`. Use the full path to `npx` if your agent does not inherit your shell's `PATH`. On Windows, `npx` is a `.cmd` script that most agents can only start through `cmd`, so use `cmd` as the command and put `/c`, `npx` in front of the arguments, for example `claude mcp add -s user agent-computer-use -- cmd /c npx -y @csltd/agent-computer-use mcp`. `install` prints the same settings with the version in the package name, such as `@csltd/agent-computer-use@<version>`, so the agent runs the release that matches the extension you installed. Without a version, `npx` fetches the newest release the next time it runs.
 
 Codex (`~/.codex/config.toml`):
 

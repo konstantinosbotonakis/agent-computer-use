@@ -135,8 +135,8 @@ async function install(extraIds) {
   // On Windows npx is a .cmd script, which agents can only start through cmd.
   const mcpCommand = RUNS_FROM_NPM
     ? IS_WINDOWS
-      ? `command: cmd\n   args:    ["/c", "npx", "-y", "${PACKAGE.name}", "mcp"]`
-      : `command: npx\n   args:    ["-y", "${PACKAGE.name}", "mcp"]`
+      ? `command: cmd\n   args:    ["/c", "npx", "-y", "${PACKAGE.name}@${PACKAGE.version}", "mcp"]`
+      : `command: npx\n   args:    ["-y", "${PACKAGE.name}@${PACKAGE.version}", "mcp"]`
     : IS_WINDOWS
       ? `command: ${nodePath}\n   args:    [${JSON.stringify(CLI_SCRIPT)}, "mcp"]`
       : `command: ${nodePath}\n   args:    ["${CLI_SCRIPT}", "mcp"]`;
@@ -147,7 +147,7 @@ Next steps:
    (If the extension was already loaded, click its reload button instead.)
 2. Add this MCP server to your agent:
    ${mcpCommand}
-3. Check the setup: ${RUNS_FROM_NPM ? `npx ${PACKAGE.name} doctor` : `node ${CLI_SCRIPT} doctor`}`);
+3. Check the setup: ${RUNS_FROM_NPM ? `npx ${PACKAGE.name}@${PACKAGE.version} doctor` : `node ${CLI_SCRIPT} doctor`}`);
 }
 
 async function uninstall() {
