@@ -18,16 +18,21 @@ let hostPort = null;
 // several profiles use the one with the newest time.
 let lastFocusedAt = 0;
 const tabOwners = new Map(); // tab id -> agent id
+const liveAgents = new Set(); // ids of the agents connected to the current host process
+const freshFor = new Map(); // tab id -> the agent that was last told the debugger had just attached
 const detachTimers = new Map(); // attached tab id -> idle detach timer
 const pendingAttaches = new Map(); // tab id -> attach promise
 
 function connectHost() {
   if (hostPort) return;
-  hostPort = chrome.runtime.connectNative(NATIVE_HOST);
-  hostPort.onMessage.addListener(handleHostMessage);
-  hostPort.onDisconnect.addListener(() => {
+  const port = chrome.runtime.connectNative(NATIVE_HOST);
+  hostPort = port;
+  liveAgents.clear();
+  port.onMessage.addListener((message) => handleHostMessage(port, message));
+  port.onDisconnect.addListener(() => {
     console.warn("Agent Computer Use host disconnected:", chrome.runtime.lastError?.message);
     hostPort = null;
+    liveAgents.clear();
     for (const tabId of tabOwners.keys()) releaseTab(tabId);
     setTimeout(connectHost, RECONNECT_DELAY_MS);
   });
@@ -42,18 +47,25 @@ function notifyOwner(tabId, event, params = {}) {
   if (agent !== undefined) postToHost({ agent, event, params: { ...params, tabId } });
 }
 
-async function handleHostMessage(message) {
+async function handleHostMessage(port, message) {
   if (message.op === "agent.disconnected") {
+    liveAgents.delete(message.agent);
     releaseAgent(message.agent);
     return;
   }
-  const operation = operations[message.op];
+  liveAgents.add(message.agent);
+  // Operations that wait for Chrome ask this before they give the agent anything, because the
+  // agent can disconnect, or the host restart, while they wait. Agent ids start again from 1 in a
+  // new host, so a reply for an old host is dropped too.
+  const isLive = () => hostPort === port && liveAgents.has(message.agent);
+  // Only the operations listed below, not what every object has (constructor, toString and so on).
+  const operation = Object.hasOwn(operations, message.op) ? operations[message.op] : undefined;
   try {
     if (!operation) throw new Error(`Unknown operation "${message.op}".`);
-    const result = await operation(message.agent, message.params ?? {});
-    postToHost({ agent: message.agent, id: message.id, result: result ?? {} });
+    const result = await operation(message.agent, message.params ?? {}, isLive);
+    if (hostPort === port) postToHost({ agent: message.agent, id: message.id, result: result ?? {} });
   } catch (error) {
-    postToHost({ agent: message.agent, id: message.id, error: error.message });
+    if (hostPort === port) postToHost({ agent: message.agent, id: message.id, error: error.message });
   }
 }
 
@@ -102,15 +114,28 @@ async function createBackgroundTab(url) {
   return (created.tabs ?? (await chrome.tabs.query({ windowId: created.id })))[0];
 }
 
-async function openTab(agent, { url, group, color, defaultColor }) {
+async function openTab(agent, { url, group, color, defaultColor }, isLive) {
   const tab = await createBackgroundTab(url || "about:blank");
+  // The agent can be gone by now, and nobody would ever close the tab.
+  const discard = async (reason) => {
+    releaseTab(tab.id);
+    await chrome.tabs.remove(tab.id).catch(() => {});
+    throw new Error(reason);
+  };
+  if (!isLive()) await discard("The agent disconnected while the tab was opening, so the tab was closed.");
   tabOwners.set(tab.id, agent);
-  if (group) await addToGroup(tab, group, color, defaultColor);
+  try {
+    if (group) await addToGroup(tab, group, color, defaultColor);
+  } catch (error) {
+    await discard(`The tab opened but could not join the tab group "${group}", so it was closed: ${error.message}`);
+  }
+  if (!isLive()) await discard("The agent disconnected while the tab was opening, so the tab was closed.");
   return { tabId: tab.id };
 }
 
-async function claimTab(agent, { tabId }) {
+async function claimTab(agent, { tabId }, isLive) {
   await chrome.tabs.get(tabId);
+  if (!isLive()) throw new Error("The agent disconnected before it could claim the tab.");
   const owner = tabOwners.get(tabId);
   if (owner !== undefined && owner !== agent) throw new Error(`Tab ${tabId} is controlled by another agent.`);
   tabOwners.set(tabId, agent);
@@ -126,10 +151,16 @@ async function closeTab(agent, { tabId }) {
 
 // Returns { fresh: true } when this call attached the debugger, so the agent knows to
 // re-enable the DevTools domains it relies on.
+//
+// It is also fresh the first time a new owner asks, because the domains the last owner enabled
+// belong to its state, not the new owner's, even if the debugger stayed attached in between.
 async function attachTab(agent, { tabId }) {
   requireOwnedTab(agent, tabId);
-  const fresh = await ensureAttached(tabId);
+  const attached = await ensureAttached(tabId);
+  requireOwnedTab(agent, tabId);
   scheduleIdleDetach(tabId);
+  const fresh = attached || freshFor.get(tabId) !== agent;
+  freshFor.set(tabId, agent);
   return { fresh };
 }
 
@@ -138,7 +169,15 @@ async function ensureAttached(tabId) {
   if (!pendingAttaches.has(tabId)) {
     const attach = chrome.debugger
       .attach({ tabId }, DEBUGGER_PROTOCOL_VERSION)
-      .then(() => detachTimers.set(tabId, null))
+      .then(() => {
+        // The agent can let go of the tab while the attach is under way. Do not keep the debugger
+        // (and Chrome's debugging bar) on a tab nobody uses.
+        if (!tabOwners.has(tabId)) {
+          chrome.debugger.detach({ tabId }).catch(() => {});
+          throw new Error(`Tab ${tabId} is not controlled by an agent any more.`);
+        }
+        detachTimers.set(tabId, null);
+      })
       .finally(() => pendingAttaches.delete(tabId));
     pendingAttaches.set(tabId, attach);
     await attach;
@@ -157,12 +196,14 @@ function detachTab(tabId) {
   if (!detachTimers.has(tabId)) return;
   clearTimeout(detachTimers.get(tabId));
   detachTimers.delete(tabId);
+  freshFor.delete(tabId);
   chrome.debugger.detach({ tabId }).catch(() => {});
 }
 
 async function sendCommand(agent, { tabId, method, params }) {
   requireOwnedTab(agent, tabId);
   await ensureAttached(tabId);
+  requireOwnedTab(agent, tabId);
   scheduleIdleDetach(tabId);
   return chrome.debugger.sendCommand({ tabId }, method, params ?? {});
 }
@@ -170,6 +211,7 @@ async function sendCommand(agent, { tabId, method, params }) {
 function releaseTab(tabId) {
   detachTab(tabId);
   tabOwners.delete(tabId);
+  freshFor.delete(tabId);
 }
 
 function releaseAgent(agent) {
@@ -220,6 +262,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
 chrome.debugger.onDetach.addListener((source, reason) => {
   clearTimeout(detachTimers.get(source.tabId));
   detachTimers.delete(source.tabId);
+  freshFor.delete(source.tabId);
   // "canceled_by_user" means the user dismissed Chrome's debugging bar to stop the agent. The tab
   // stops being the agent's, so no later command attaches to it again. The user has to ask for
   // the tab to be claimed again.

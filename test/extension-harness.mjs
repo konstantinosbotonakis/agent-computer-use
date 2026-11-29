@@ -10,7 +10,7 @@ export const MANIFEST = JSON.parse(fs.readFileSync(fileURLToPath(new URL("../ext
 
 // Runs extension/background.js against a small fake of the chrome.* API, and plays the native
 // host: send() delivers a request and resolves with the extension's answer.
-export function loadExtension({ windows = [], email = "me@example.com", identityFails = false, brands, userAgent = "Mozilla/5.0 Chrome/130", brave, holdAttach = false } = {}) {
+export function loadExtension({ windows = [], email = "me@example.com", identityFails = false, brands, userAgent = "Mozilla/5.0 Chrome/130", brave, holdAttach = false, hold = [] } = {}) {
   const calls = [];
   // Objects made inside the extension's context have another Object prototype, so copy them.
   const record = (...call) => calls.push(JSON.parse(JSON.stringify(call)));
@@ -18,6 +18,11 @@ export function loadExtension({ windows = [], email = "me@example.com", identity
   const hostMessages = [];
   const state = { windows: [...windows], tabs: [], groups: [], nextId: 100, cdpResults: {} };
   const attachGates = [];
+  // hold: ["create", "get"] makes tabs.create and tabs.get wait until the test calls release(name).
+  const gates = {};
+  // After the first release, that call no longer waits.
+  const released = new Set();
+  const wait = (name) => (hold.includes(name) && !released.has(name) ? new Promise((resolve) => (gates[name] ??= []).push(resolve)) : undefined);
   const event = (name) => ({ addListener: (listener) => (listeners[name] = listener) });
   const pending = new Map();
   const port = {
@@ -86,6 +91,7 @@ export function loadExtension({ windows = [], email = "me@example.com", identity
     tabs: {
       onRemoved: event("tabs.removed"),
       get: async (id) => {
+        await wait("get");
         const found = state.tabs.find((tab) => tab.id === id);
         if (!found) throw new Error("No tab with id: " + id);
         return found;
@@ -101,11 +107,13 @@ export function loadExtension({ windows = [], email = "me@example.com", identity
       },
       create: async (options) => {
         record("tabs.create", options);
+        await wait("create");
         const tab = { id: state.nextId++, windowId: options.windowId, url: options.url };
         state.tabs.push(tab);
         return tab;
       },
       group: async ({ groupId, tabIds, createProperties }) => {
+        if (state.failGroup) throw new Error("Tabs cannot be edited right now");
         const id = groupId ?? state.nextId++;
         if (groupId === undefined) state.groups.push({ id, windowId: createProperties.windowId, title: "", color: "grey" });
         record("tabs.group", { groupId: id, tabIds });
@@ -147,6 +155,10 @@ export function loadExtension({ windows = [], email = "me@example.com", identity
       }),
     // What the host tells the extension when an agent's connection to it closes.
     disconnectAgent: (agent) => listeners["host.message"]({ op: "agent.disconnected", agent }),
+    release: (name) => {
+      released.add(name);
+      (gates[name] ?? []).splice(0).forEach((resolve) => resolve());
+    },
     releaseAttach: () => attachGates.splice(0).forEach((resolve) => resolve()),
     fire: {
       detach: (tabId, reason) => listeners["debugger.detach"]({ tabId }, reason),
@@ -154,7 +166,7 @@ export function loadExtension({ windows = [], email = "me@example.com", identity
       tabRemoved: (tabId) => listeners["tabs.removed"](tabId),
     },
     // What the popup would show.
-    popupStatus: () => new Promise((resolve) => listeners.popup({ type: "status" }, {}, resolve)),
+    popupStatus: () => new Promise((resolve) => listeners.popup({ type: "status" }, {}, (status) => resolve(JSON.parse(JSON.stringify(status))))),
   };
 }
 

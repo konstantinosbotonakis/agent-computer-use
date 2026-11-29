@@ -172,3 +172,104 @@ test("other reasons for a detach are only reported, and the agent keeps the tab"
   assert.equal(extension.hostMessages.some((message) => message.event === "tab.released"), false);
   assert.deepEqual((await extension.send("tabs.attach", { tabId })).result, { fresh: true }, "it can attach again by itself");
 });
+
+const detachCalls = (extension) => extension.calls.filter(([name]) => name === "debugger.detach").length;
+const nextTurn = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+test("an agent that disconnects while its tab is opening does not get the tab, and the tab is closed", async () => {
+  const extension = loadExtension({ windows: [normalWindow(1)], hold: ["create"] });
+  const opening = extension.send("tabs.open", { url: "https://example.com", group: "Task" }, 3);
+  await nextTurn();
+  extension.disconnectAgent(3);
+  extension.release("create");
+
+  assert.match((await opening).error, /disconnected while the tab was opening.*closed/);
+  assert.equal(extension.calls.filter(([name]) => name === "tabs.remove").length, 1, "the tab was closed");
+  const listing = (await extension.send("tabs.list", {}, 4)).result;
+  assert.equal(listing.tabs.length, 0, "and it is gone from Chrome");
+  assert.deepEqual((await extension.popupStatus()).controlledTabs, [], "no one owns anything");
+});
+
+test("an agent that disconnects while claiming a tab does not get it", async () => {
+  const extension = loadExtension({ windows: [normalWindow(1)], hold: ["get"] });
+  extension.state.tabs.push({ id: 50, windowId: 1, url: "https://example.org" });
+  const claiming = extension.send("tabs.claim", { tabId: 50 }, 3);
+  await nextTurn();
+  extension.disconnectAgent(3);
+  extension.release("get");
+
+  assert.match((await claiming).error, /disconnected before it could claim/);
+  assert.deepEqual((await extension.popupStatus()).controlledTabs, []);
+  assert.equal((await extension.send("tabs.claim", { tabId: 50 }, 4)).result.tabId, 50, "another agent can claim it");
+});
+
+test("a tab that could not join its group is closed, and the agent is told", async () => {
+  const extension = loadExtension({ windows: [normalWindow(1)] });
+  extension.state.failGroup = true;
+  const { error } = await extension.send("tabs.open", { url: "about:blank", group: "Task" });
+  assert.match(error, /could not join the tab group "Task", so it was closed/);
+  assert.deepEqual((await extension.popupStatus()).controlledTabs, []);
+});
+
+test("an attach that finishes after the agent let go of the tab detaches again and fails", async () => {
+  const extension = loadExtension({ windows: [normalWindow(1)], holdAttach: true });
+  const { result } = await extension.send("tabs.open", { url: "https://example.com" });
+  const attaching = extension.send("tabs.attach", { tabId: result.tabId });
+  await nextTurn();
+  extension.disconnectAgent(1);
+  extension.releaseAttach();
+
+  assert.match((await attaching).error, /not controlled/);
+  assert.equal(detachCalls(extension), 1, "the debugger was let go of, so Chrome's debugging bar goes away");
+  assert.deepEqual((await extension.popupStatus()).attachedTabs, []);
+});
+
+test("a new owner is told the attach is fresh, even when the old owner's attach is the one that finished", async () => {
+  const extension = loadExtension({ windows: [normalWindow(1)], holdAttach: true });
+  const { result } = await extension.send("tabs.open", { url: "https://example.com" }, 1);
+  const first = extension.send("tabs.attach", { tabId: result.tabId }, 1);
+  await nextTurn();
+  extension.disconnectAgent(1);
+  assert.equal((await extension.send("tabs.claim", { tabId: result.tabId }, 2)).result.tabId, result.tabId);
+  const second = extension.send("tabs.attach", { tabId: result.tabId }, 2);
+  await nextTurn();
+  extension.releaseAttach();
+
+  assert.match((await first).error, /not controlled/);
+  assert.deepEqual((await second).result, { fresh: true }, "the second agent has enabled no domains yet");
+  assert.deepEqual((await extension.send("tabs.attach", { tabId: result.tabId }, 2)).result, { fresh: false }, "and only the first time");
+});
+
+test("a command waits for the attach, then checks the agent still owns the tab", async () => {
+  const extension = loadExtension({ windows: [normalWindow(1)], holdAttach: true });
+  const { result } = await extension.send("tabs.open", { url: "https://example.com" });
+  const command = extension.send("cdp.send", { tabId: result.tabId, method: "Runtime.evaluate", params: {} });
+  await nextTurn();
+  extension.disconnectAgent(1);
+  extension.releaseAttach();
+  assert.match((await command).error, /not controlled/);
+  assert.equal(
+    extension.calls.some(([name]) => name === "debugger.sendCommand"),
+    false,
+  );
+});
+
+test("after the host restarts, a late answer for the old host is dropped", async () => {
+  const extension = loadExtension({ windows: [normalWindow(1)], hold: ["create"] });
+  const opening = extension.send("tabs.open", { url: "https://example.com" }, 1);
+  await nextTurn();
+  extension.listeners["host.disconnect"]();
+  extension.release("create");
+  await nextTurn();
+  assert.equal(extension.hostMessages.length, 0, "nothing was sent for the old host's agent");
+  assert.deepEqual((await extension.popupStatus()).controlledTabs, []);
+  assert.ok(opening);
+});
+
+test("only the listed operations can be asked for, not what every object has", async () => {
+  const extension = loadExtension({ windows: [normalWindow(1)] });
+  for (const op of ["constructor", "toString", "valueOf", "hasOwnProperty", "__proto__", "isPrototypeOf", "toLocaleString", "__defineGetter__", ""]) {
+    assert.equal((await extension.send(op)).error, `Unknown operation "${op}".`, JSON.stringify(op));
+  }
+  assert.equal((await extension.send("tabs.list")).error, undefined);
+});
