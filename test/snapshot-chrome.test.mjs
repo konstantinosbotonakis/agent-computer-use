@@ -141,3 +141,35 @@ test("only elements an agent can act on keep their place when transparent, not a
   assert.match(text, /textbox "Rich text"/);
   assert.match(text, /\bbutton\b.*\[ref=e\d+\]/, "a transparent button is still a control");
 });
+
+import { snapshotPage } from "../src/page-scripts.mjs";
+
+const manyButtons = (count) => Array.from({ length: count }, (_, number) => `<p><button>Button number ${number}</button></p>`).join("");
+
+test("a huge page is cut between lines, within the limit", { skip }, async () => {
+  const text = await snapshotOf(manyButtons(5000));
+  assert.match(text, /\[Snapshot truncated at 40000 characters\. Scroll or use evaluate to read the rest\.\]$/);
+  const [body] = text.split("\n[Snapshot truncated");
+  assert.ok(body.length <= 40_000, `${body.length} characters`);
+  for (const line of body.split("\n").slice(3)) assert.match(line, /^\s*- (paragraph|button "Button number \d+" \[ref=e\d+\])$/, "every line is whole, including the last");
+});
+
+test("the walk stops when the budget is spent, instead of describing everything first", { skip }, async () => {
+  await snapshotOf(manyButtons(5000));
+  const { refCount, text } = JSON.parse(await browser.evaluate(tab, { expression: `JSON.stringify((${snapshotPage.toString()})({ maxLength: 2000 }))` }).then(JSON.parse));
+  assert.ok(refCount < 150, `${refCount} elements were described for a 2000 character outline`);
+  assert.ok(text.length < 2200);
+});
+
+test("a small page is not marked as truncated", { skip }, async () => {
+  const text = await snapshotOf(manyButtons(5));
+  assert.doesNotMatch(text, /truncated/);
+  assert.match(text, /Button number 4/);
+});
+
+test("a page that only just fits is complete, and the limit applies to the outline", { skip }, async () => {
+  await snapshotOf(manyButtons(40));
+  const result = JSON.parse(await browser.evaluate(tab, { expression: `JSON.stringify((${snapshotPage.toString()})({ maxLength: 100000 }))` }).then(JSON.parse));
+  assert.equal(result.refCount, 40);
+  assert.doesNotMatch(result.text, /truncated/);
+});

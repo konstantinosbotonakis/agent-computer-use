@@ -37,6 +37,19 @@ export function snapshotPage({ maxLength }) {
   const quote = (text) => '"' + text.replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"';
   const indent = (depth) => "  ".repeat(depth);
 
+  // Every line of the outline is counted as it is made, and the walk stops once there is no room
+  // for more, so a huge page is not described in full only to be cut off.
+  let used = 0;
+  let truncated = false;
+  const spend = (line) => {
+    used += line.length + 1;
+    return line;
+  };
+  const full = () => {
+    if (used >= maxLength) truncated = true;
+    return truncated;
+  };
+
   function styleOf(element) {
     return element.ownerDocument.defaultView.getComputedStyle(element);
   }
@@ -189,27 +202,28 @@ export function snapshotPage({ maxLength }) {
   // Returns { lines, plain }. A plain subtree has no roles or controls worth listing, so its
   // parent shows it as text.
   function visit(element, depth) {
-    if (SKIPPED_TAGS.has(element.tagName) || isHidden(element)) return { lines: [], plain: true, empty: true };
+    if (SKIPPED_TAGS.has(element.tagName) || isHidden(element) || full()) return { lines: [], plain: true, empty: true };
     const role = roleOf(element);
     const clickable = isClickable(element, role);
     if ((role && LEAF_ROLES.has(role)) || (clickable && !role)) {
-      return { lines: [indent(depth) + describe(element, role ?? "clickable", clickable)], plain: false };
+      return { lines: [spend(indent(depth) + describe(element, role ?? "clickable", clickable))], plain: false };
     }
     if (role === "iframe") {
       let frameDocument = null;
       try {
         frameDocument = element.contentDocument;
       } catch {}
-      const header = indent(depth) + "- iframe" + (element.title ? " " + quote(clean(element.title, 80)) : "");
+      const header = spend(indent(depth) + "- iframe" + (element.title ? " " + quote(clean(element.title, 80)) : ""));
       if (!frameDocument?.body) return { lines: [header + " (cross-origin, not included)"], plain: false };
       const inner = visit(frameDocument.body, depth + 1);
       const innerText = clean(textOf(frameDocument.body), 300);
-      return { lines: [header, ...(inner.plain ? (innerText ? [indent(depth + 1) + "- text: " + quote(innerText)] : []) : inner.lines)], plain: false };
+      return { lines: [header, ...(inner.plain ? (innerText ? [spend(indent(depth + 1) + "- text: " + quote(innerText))] : []) : inner.lines)], plain: false };
     }
 
     const childDepth = role ? depth + 1 : depth;
     const children = [];
     for (const node of childNodesOf(element)) {
+      if (full()) break;
       if (node.nodeType === Node.TEXT_NODE) children.push(textIsVisible(node) ? { plain: true, text: node.textContent } : { plain: true, empty: true });
       else if (node.nodeType === Node.ELEMENT_NODE) children.push({ ...visit(node, childDepth), element: node });
     }
@@ -217,14 +231,14 @@ export function snapshotPage({ maxLength }) {
     if (children.every((child) => child.plain)) {
       if (!role) return { lines: [], plain: true };
       const text = clean(textOf(element), 300);
-      return { lines: [indent(depth) + "- " + role + (text ? ": " + quote(text) : "")], plain: false };
+      return { lines: [spend(indent(depth) + "- " + role + (text ? ": " + quote(text) : ""))], plain: false };
     }
 
-    const lines = role ? [indent(depth) + "- " + role] : [];
+    const lines = role ? [spend(indent(depth) + "- " + role)] : [];
     let plainRun = [];
     const flushPlainRun = () => {
       const text = clean(plainRun.join(" "), 300);
-      if (text) lines.push(indent(childDepth) + "- text: " + quote(text));
+      if (text) lines.push(spend(indent(childDepth) + "- text: " + quote(text)));
       plainRun = [];
     };
     for (const child of children) {
@@ -247,8 +261,10 @@ export function snapshotPage({ maxLength }) {
     lines = result.plain ? ["- text: " + quote(clean(textOf(body), 2000))] : result.lines;
   }
   let text = header.concat(lines).join("\n");
-  if (text.length > maxLength) {
-    text = text.slice(0, maxLength) + "\n[Snapshot truncated at " + maxLength + " characters. Scroll or use evaluate to read the rest.]";
+  if (truncated || text.length > maxLength) {
+    // Cut between lines, so no line is left half written.
+    const cut = text.length > maxLength ? text.lastIndexOf("\n", maxLength) : text.length;
+    text = text.slice(0, cut > 0 ? cut : maxLength) + "\n[Snapshot truncated at " + maxLength + " characters. Scroll or use evaluate to read the rest.]";
   }
   return { text, refCount: refs.size };
 }
