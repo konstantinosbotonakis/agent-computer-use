@@ -31,15 +31,38 @@ function filesIn(folder) {
 // A string that starts with a scheme, such as https: or chrome-extension:, is not a file.
 const HAS_SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 
-// Every string in the manifest that names a file of the extension, wherever it appears, so fields
-// such as options_page or side_panel.default_path are covered without listing them here. Match
-// patterns with a wildcard name groups of files, not one file, so they are left out.
+// Manifest fields whose values are file paths, whatever the file names end with.
+const MANIFEST_PATH_FIELDS = [
+  (manifest) => manifest.background?.service_worker,
+  (manifest) => manifest.background?.page,
+  (manifest) => manifest.background?.scripts,
+  (manifest) => manifest.action?.default_popup,
+  (manifest) => manifest.browser_action?.default_popup,
+  (manifest) => manifest.page_action?.default_popup,
+  (manifest) => manifest.options_page,
+  (manifest) => manifest.options_ui?.page,
+  (manifest) => manifest.devtools_page,
+  (manifest) => manifest.side_panel?.default_path,
+  (manifest) => manifest.sandbox?.pages,
+  (manifest) => Object.values(manifest.chrome_url_overrides ?? {}),
+  (manifest) => (manifest.content_scripts ?? []).flatMap((script) => [...(script.js ?? []), ...(script.css ?? [])]),
+  (manifest) => (manifest.declarative_net_request?.rule_resources ?? []).map((resource) => resource.path),
+];
+
+// Any other string in the manifest that looks like a file of the extension, so a field missing from
+// the list above is still covered when its file has a usual extension. Match patterns with a
+// wildcard name groups of files, not one file, so they are left out.
 const EXTENSION_FILE = /\.(js|mjs|html|css|json|png|svg|jpe?g|gif|webp|ico)$/i;
-function manifestFiles(value) {
+function filesByExtension(value) {
   if (typeof value === "string") return EXTENSION_FILE.test(value) && !HAS_SCHEME.test(value) && !value.includes("*") ? [value] : [];
-  if (Array.isArray(value)) return value.flatMap(manifestFiles);
-  if (value && typeof value === "object") return Object.values(value).flatMap(manifestFiles);
+  if (Array.isArray(value)) return value.flatMap(filesByExtension);
+  if (value && typeof value === "object") return Object.values(value).flatMap(filesByExtension);
   return [];
+}
+
+function manifestFiles(manifest) {
+  const named = MANIFEST_PATH_FIELDS.flatMap((field) => [field(manifest) ?? []].flat());
+  return [...new Set([...named, ...filesByExtension(manifest)])];
 }
 
 // src and href attributes in every quoting style HTML allows: double, single and none.
@@ -97,8 +120,9 @@ test("the installed host writes to stdout only through native messaging", () => 
   for (const file of HOST_FILES) {
     const source = read(`src/${file}`);
     assert.doesNotMatch(source, /console\.(log|info|debug|table|dir)\s*\(/, `src/${file} logs to stdout. Use console.error.`);
-    for (const write of source.match(/process\.stdout\.write\([^;]*/g) ?? []) {
-      assert.match(write, /encodeMessage\(/, `src/${file}: ${write}`);
+    // Each write has to be exactly one encoded frame, with nothing added before or after it.
+    for (const [, write] of source.matchAll(/(process\.stdout\.write\([^\n]*)/g)) {
+      assert.match(write, /^process\.stdout\.write\(encodeMessage\([\w.$]+\)\);?\s*$/, `src/${file}: ${write}`);
     }
   }
 });
@@ -108,7 +132,8 @@ test("every file the extension manifest and its pages refer to exists", () => {
   // Chrome can only load files inside the extension, so a path that leads out of it is broken even
   // when the repository has a file there.
   const check = (file, from) => {
-    const resolved = path.resolve(extension, file);
+    // A path starting with / is relative to the extension's root, as Chrome reads it.
+    const resolved = path.resolve(extension, file.startsWith("/") ? `.${file}` : file);
     const relative = path.relative(extension, resolved);
     assert.ok(relative && !relative.startsWith("..") && !path.isAbsolute(relative), `${from} refers to ${file}, which is outside the extension`);
     assert.ok(fs.existsSync(resolved), `${from} refers to extension/${file}, which is missing`);
@@ -123,7 +148,7 @@ test("every file the extension manifest and its pages refer to exists", () => {
     for (const match of read(`extension/${page}`).matchAll(HTML_REFERENCE)) {
       const reference = (match[1] ?? match[2] ?? match[3]).split(/[?#]/)[0];
       if (!reference || HAS_SCHEME.test(reference) || reference.startsWith("//")) continue;
-      const file = check(path.posix.join(path.posix.dirname(page), reference), page);
+      const file = check(reference.startsWith("/") ? reference : path.posix.join(path.posix.dirname(page), reference), page);
       if (file.endsWith(".html") && !pages.includes(file)) pages.push(file);
     }
   }
@@ -155,12 +180,17 @@ test("the npm package contains every runtime file and none of the development fo
 });
 
 test("every JavaScript file parses", () => {
-  // The extension's scripts are classic scripts that Chrome loads, so they are compiled the same
-  // way without being run. Everything else is a module that Node checks.
-  for (const file of filesIn("extension").filter((file) => file.endsWith(".js"))) {
-    assert.doesNotThrow(() => new vm.Script(read(file), { filename: file }), file);
+  // The extension's .js files are classic scripts unless the manifest makes the service worker a
+  // module, so they are compiled as Chrome loads them, without being run. Modules, which is
+  // everything else, are checked by Node.
+  const background = readJson("extension/manifest.json").background ?? {};
+  const moduleWorker = background.type === "module" ? `extension/${background.service_worker}` : null;
+  const modules = [...filesIn("bin"), ...filesIn("src"), ...filesIn("scripts")].filter((file) => /\.m?js$/.test(file));
+  for (const file of filesIn("extension").filter((file) => /\.m?js$/.test(file))) {
+    if (file.endsWith(".mjs") || file === moduleWorker) modules.push(file);
+    else assert.doesNotThrow(() => new vm.Script(read(file), { filename: file }), file);
   }
-  for (const file of [...filesIn("bin"), ...filesIn("src"), ...filesIn("scripts")].filter((file) => /\.m?js$/.test(file))) {
+  for (const file of modules) {
     const result = spawnSync(process.execPath, ["--check", path.join(ROOT, file)], { encoding: "utf8" });
     assert.equal(result.status, 0, `${file}\n${result.stderr}`);
   }
