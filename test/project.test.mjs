@@ -15,12 +15,44 @@ const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const read = (file) => fs.readFileSync(path.join(ROOT, file), "utf8");
 const readJson = (file) => JSON.parse(read(file));
 
-// Every file in a folder of the repository, as a relative path with forward slashes.
+// Every file in a folder of the repository, as a relative path with forward slashes. It walks the
+// folders itself, because recursive readdirSync and Dirent.parentPath are missing from early
+// Node 20 releases, which package.json supports.
 function filesIn(folder) {
-  return fs
-    .readdirSync(path.join(ROOT, folder), { recursive: true, withFileTypes: true })
-    .filter((entry) => entry.isFile() && entry.name !== ".DS_Store")
-    .map((entry) => path.relative(ROOT, path.join(entry.parentPath, entry.name)).split(path.sep).join("/"));
+  const found = [];
+  for (const entry of fs.readdirSync(path.join(ROOT, folder), { withFileTypes: true })) {
+    const relative = `${folder}/${entry.name}`;
+    if (entry.isDirectory()) found.push(...filesIn(relative));
+    else if (entry.isFile() && entry.name !== ".DS_Store") found.push(relative);
+  }
+  return found;
+}
+
+// A string that starts with a scheme, such as https: or chrome-extension:, is not a file.
+const HAS_SCHEME = /^[a-z][a-z0-9+.-]*:/i;
+
+// Every string in the manifest that names a file of the extension, wherever it appears, so fields
+// such as options_page or side_panel.default_path are covered without listing them here. Match
+// patterns with a wildcard name groups of files, not one file, so they are left out.
+const EXTENSION_FILE = /\.(js|mjs|html|css|json|png|svg|jpe?g|gif|webp|ico)$/i;
+function manifestFiles(value) {
+  if (typeof value === "string") return EXTENSION_FILE.test(value) && !HAS_SCHEME.test(value) && !value.includes("*") ? [value] : [];
+  if (Array.isArray(value)) return value.flatMap(manifestFiles);
+  if (value && typeof value === "object") return Object.values(value).flatMap(manifestFiles);
+  return [];
+}
+
+// src and href attributes in every quoting style HTML allows: double, single and none.
+const HTML_REFERENCE = /\b(?:src|href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi;
+
+// The names in the first column of README.md's tables, such as "| `click`, `hover` | ...".
+function documentedTools(readme) {
+  const names = new Set();
+  for (const line of readme.split("\n")) {
+    const firstCell = line.match(/^\|([^|]*)\|/)?.[1] ?? "";
+    for (const [, name] of firstCell.matchAll(/`([^`]+)`/g)) names.add(name);
+  }
+  return names;
 }
 
 // install copies only these files to ~/.agent-computer-use/host. Chrome runs the host from there,
@@ -71,17 +103,12 @@ test("the installed host writes to stdout only through native messaging", () => 
   }
 });
 
-test("every file the extension manifest and popup refer to exists", () => {
-  const manifest = readJson("extension/manifest.json");
-  const referenced = [
-    ...Object.values(manifest.icons ?? {}),
-    ...Object.values(manifest.action?.default_icon ?? {}),
-    manifest.background?.service_worker,
-    manifest.action?.default_popup,
-  ].filter(Boolean);
-  if (manifest.action?.default_popup) {
-    for (const [, reference] of read(`extension/${manifest.action.default_popup}`).matchAll(/\b(?:src|href)="([^"]+)"/g)) {
-      if (!/^[a-z]+:/i.test(reference) && !reference.startsWith("#")) referenced.push(reference);
+test("every file the extension manifest and its pages refer to exists", () => {
+  const referenced = manifestFiles(readJson("extension/manifest.json"));
+  for (const page of referenced.filter((file) => file.endsWith(".html"))) {
+    for (const match of read(`extension/${page}`).matchAll(HTML_REFERENCE)) {
+      const reference = (match[1] ?? match[2] ?? match[3]).split(/[?#]/)[0];
+      if (reference && !HAS_SCHEME.test(reference) && !reference.startsWith("//")) referenced.push(path.posix.join(path.posix.dirname(page), reference));
     }
   }
   assert.ok(referenced.length > 0);
@@ -140,16 +167,16 @@ test(
   },
 );
 
-test("every MCP tool has a snake_case name and a description, and README.md documents it", async (t) => {
+test("every MCP tool has a snake_case name, a description and a row in a README.md tool table", async (t) => {
   const client = await startMcpClient();
   t.after(client.stop);
   const { result } = await client.call("tools/list", {});
-  const readme = read("README.md");
+  const documented = documentedTools(read("README.md"));
   assert.ok(result.tools.length > 0);
   for (const tool of result.tools) {
     assert.match(tool.name, /^[a-z][a-z0-9_]*$/, tool.name);
     assert.ok((tool.description ?? "").length >= 20, `${tool.name} needs a description agents can act on`);
-    assert.ok(readme.includes("`" + tool.name + "`"), `${tool.name} is missing from the tool tables in README.md`);
+    assert.ok(documented.has(tool.name), `${tool.name} has no row in a tool table in README.md`);
   }
 });
 
