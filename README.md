@@ -129,7 +129,7 @@ Set these in the `env` of the agent's MCP server entry. They are all optional.
 | `AGENT_COMPUTER_USE_ALLOW_CLAIM` | Set to `0` or `false` to leave out `tab_claim`. See [Security](#security). |
 | `AGENT_COMPUTER_USE_ALLOW_EVALUATE` | Set to `0` or `false` to leave out `evaluate`. See [Security](#security). |
 | `AGENT_COMPUTER_USE_ALLOW_PROFILE_SWITCH` | Set to `0` or `false` to leave out `profile_use` and the `profile` option of `tab_open`, so agents stay where they start, and to make `profiles_list` show only the profile they are in. See [Security](#security). |
-| `AGENT_COMPUTER_USE_HOME` | Where the host, extension, sockets and desktop helper live. Defaults to `~/.agent-computer-use`. |
+| `AGENT_COMPUTER_USE_HOME` | Where the host, extension, sockets and desktop helper live. Defaults to `~/.agent-computer-use`. Set it when you run `install`, which writes it into the host launcher (Chrome starts the host with no environment of its own), and set it the same way in your agent's MCP server entry, so that they use the same folder. |
 
 ## Tools
 

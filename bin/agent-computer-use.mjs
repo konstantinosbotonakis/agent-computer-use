@@ -10,6 +10,7 @@ import {
   HOST_LAUNCHER,
   INSTALLED_EXTENSION_DIR,
   INSTALLED_HOST_DIR,
+  launcherScript,
   NATIVE_HOST_NAME,
   stableNodePath,
   STATE_DIR,
@@ -102,8 +103,10 @@ async function install(extraIds) {
   // the path is the stable one, such as /opt/homebrew/bin/node, when there is one.
   const nodePath = stableNodePath();
   const hostScript = path.join(INSTALLED_HOST_DIR, "native-host.mjs");
+  // Chrome does not pass the install's environment on, so a folder chosen with AGENT_COMPUTER_USE_HOME
+  // is written into the launcher, and the host uses the same folder as the agents do.
+  fs.writeFileSync(HOST_LAUNCHER, launcherScript({ nodePath, hostScript, home: process.env.AGENT_COMPUTER_USE_HOME }), { mode: 0o755 });
   if (IS_WINDOWS) {
-    fs.writeFileSync(HOST_LAUNCHER, `@echo off\r\n"${nodePath}" "${hostScript}" %*\r\n`);
     const browsers = installedWindowsBrowsers();
     if (browsers.length === 0) throw new Error("No Chrome, Chromium, Brave or Edge profile folder was found.");
     fs.writeFileSync(WINDOWS_MANIFEST, JSON.stringify(hostManifest(WINDOWS_MANIFEST, extraIds), null, 2) + "\n");
@@ -112,7 +115,6 @@ async function install(extraIds) {
       console.log(`Registered the native host for ${browser.name} (${browser.key})`);
     }
   } else {
-    fs.writeFileSync(HOST_LAUNCHER, `#!/bin/sh\nexec "${nodePath}" "${hostScript}"\n`, { mode: 0o755 });
     const directories = nativeHostDirectories();
     if (directories.length === 0) throw new Error("No Chrome, Chromium, Brave or Edge profile folder was found.");
     for (const directory of directories) {

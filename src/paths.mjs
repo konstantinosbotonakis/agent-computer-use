@@ -52,6 +52,26 @@ const VERSIONED_NODE_FOLDERS = [
   /[\\/]\.volta[\\/]tools[\\/]/,
 ];
 
+// Quotes text for /bin/sh. Inside single quotes nothing is special except the quote itself.
+export function shellQuote(text) {
+  return `'${text.replaceAll("'", `'\\''`)}'`;
+}
+
+// The script Chrome runs to start the host. Chrome does not pass the environment install ran in
+// on, so a folder chosen with AGENT_COMPUTER_USE_HOME is written into the launcher, and the host
+// then uses the same folder as the agents do.
+export function launcherScript({ nodePath, hostScript, home = "", platform = process.platform }) {
+  if (platform === "win32") {
+    // A batch file reads %...% as a variable, so a percent sign in a path is doubled. Quoting the
+    // whole assignment keeps & and ^ in the folder name from meaning anything to cmd.
+    const cmdText = (text) => text.replaceAll("%", "%%");
+    const set = home ? `set "AGENT_COMPUTER_USE_HOME=${cmdText(home)}"\r\n` : "";
+    return `@echo off\r\n${set}"${cmdText(nodePath)}" "${cmdText(hostScript)}" %*\r\n`;
+  }
+  const exported = home ? `export AGENT_COMPUTER_USE_HOME=${shellQuote(home)}\n` : "";
+  return `#!/bin/sh\n${exported}exec ${shellQuote(nodePath)} ${shellQuote(hostScript)}\n`;
+}
+
 function realPath(file) {
   try {
     return fs.realpathSync(file);

@@ -67,9 +67,10 @@ test("on Windows, install registers the host in the registry for the installed b
   }
   assert.ok(fs.existsSync(path.join(stateDir, "extension", "manifest.json")));
   const launcherPath = path.join(stateDir, "native-host.cmd");
+  // install was told to use stateDir through AGENT_COMPUTER_USE_HOME, and Chrome starts the host without that variable.
   assert.equal(
     fs.readFileSync(launcherPath, "utf8"),
-    `@echo off\r\n"${process.execPath}" "${path.join(stateDir, "host", "native-host.mjs")}" %*\r\n`,
+    `@echo off\r\nset "AGENT_COMPUTER_USE_HOME=${stateDir}"\r\n"${process.execPath}" "${path.join(stateDir, "host", "native-host.mjs")}" %*\r\n`,
   );
   const manifestPath = path.join(stateDir, "com.agentcomputeruse.host.json");
   const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));

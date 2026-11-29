@@ -52,7 +52,7 @@ test("install writes the stable node path into the launcher and the MCP settings
   const output = execFileSync(process.execPath, [CLI, "install"], { env, encoding: "utf8" });
 
   const launcher = fs.readFileSync(path.join(stateDir, "native-host.sh"), "utf8");
-  assert.match(launcher, new RegExp(`^exec "${stable.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}" `, "m"));
+  assert.match(launcher, new RegExp(`^exec '${stable.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}' `, "m"));
   assert.equal(launcher.includes("Cellar"), false);
   assert.match(output, new RegExp(`command: ${stable.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\n`));
 });
