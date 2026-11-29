@@ -153,7 +153,7 @@ Set these in the `env` of the agent's MCP server entry. They are all optional.
 | `wait_for` | Waits for text to appear or disappear, or for a number of seconds |
 | `handle_dialog` | Accepts or dismisses alert, confirm and prompt dialogs |
 
-Snapshots and element lookups run in an isolated script world, so the page's own scripts cannot see or change them.
+Snapshots and element lookups run in an isolated script world, so the page's own scripts cannot see or change them. Snapshots leave out text nobody can see (fully transparent, without size, or above or left of the page) and put page text in quotes with backslashes and quotes escaped, so a page cannot slip in lines that look like controls. That makes hidden instructions harder to plant. It does not stop a page from saying something misleading in plain sight, so treat everything a page says as untrusted.
 
 ## Mac apps (macOS)
 
