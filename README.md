@@ -20,6 +20,8 @@ npx @csltd/agent-computer-use install
 
 `install` registers the native host for every Chromium-based browser it finds and copies the host and the extension to `~/.agent-computer-use`, so nothing depends on the npx cache.
 
+The launcher it writes names Node by a path that survives upgrades, such as `/opt/homebrew/bin/node`, not the version-specific folder Homebrew installs into (`/opt/homebrew/Cellar/node/<version>/bin/node`), which disappears on `brew upgrade`. If your Node lives in a version-specific folder only (nvm, for example), run `install` again after you change Node versions.
+
 Then:
 
 1. Open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and choose `~/.agent-computer-use/extension`. This step goes away once the extension is listed on the Chrome Web Store.
