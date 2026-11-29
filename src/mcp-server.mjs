@@ -34,10 +34,11 @@ function errorResult(error) {
 }
 
 export async function startMcpServer() {
-  const profileSwitchAllowed = toolAllowed("AGENT_COMPUTER_USE_ALLOW_PROFILE_SWITCH");
-  const browser = new Browser(new BrokerClient({ switching: profileSwitchAllowed }));
-  const server = new McpServer({ name: "agent-computer-use", version });
   const evaluateAllowed = toolAllowed("AGENT_COMPUTER_USE_ALLOW_EVALUATE");
+  const claimAllowed = toolAllowed("AGENT_COMPUTER_USE_ALLOW_CLAIM");
+  const profileSwitchAllowed = toolAllowed("AGENT_COMPUTER_USE_ALLOW_PROFILE_SWITCH");
+  const browser = new Browser(new BrokerClient({ switching: profileSwitchAllowed }), { claim: claimAllowed, evaluate: evaluateAllowed });
+  const server = new McpServer({ name: "agent-computer-use", version });
   const checkUrl = (url) => {
     if (url && !evaluateAllowed && isScriptUrl(url)) throw new Error("javascript: addresses are not allowed here, because evaluate is turned off.");
   };
@@ -116,7 +117,7 @@ export async function startMcpServer() {
     },
   );
 
-  if (toolAllowed("AGENT_COMPUTER_USE_ALLOW_CLAIM")) {
+  if (claimAllowed) {
     tool(
       "tab_claim",
       "Take control of a tab the user already has open. Only do this when the user asked you to work in that tab. The tab stays where it is.",

@@ -261,12 +261,13 @@ export function snapshotPage({ maxLength }) {
     lines = result.plain ? ["- text: " + quote(clean(textOf(body), 2000))] : result.lines;
   }
   let text = header.concat(lines).join("\n");
-  if (truncated || text.length > maxLength) {
-    // Cut between lines, so no line is left half written.
+  const wasCut = truncated || text.length > maxLength;
+  if (wasCut) {
+    // Cut between lines, so no line is left half written. The caller adds the note that it was cut.
     const cut = text.length > maxLength ? text.lastIndexOf("\n", maxLength) : text.length;
-    text = text.slice(0, cut > 0 ? cut : maxLength) + "\n[Snapshot truncated at " + maxLength + " characters. Scroll or use evaluate to read the rest.]";
+    text = text.slice(0, cut > 0 ? cut : maxLength);
   }
-  return { text, refCount: refs.size };
+  return { text, refCount: refs.size, truncated: wasCut };
 }
 
 export function locateElement({ ref }) {

@@ -34,7 +34,7 @@ test("only a stop by the user is remembered: other releases and closing the tab 
 
 // A broker whose next tabs.attach is fresh when attachFresh is true, and whose page scripts can be
 // answered by name: pageScript.locateElement = (args) => ({ error: ... }).
-function pageBroker() {
+function pageBroker(options) {
   const control = { attachFresh: false, pageScript: {} };
   const broker = createFakeBroker({
     ops: { "tabs.attach": () => ({ fresh: control.attachFresh }) },
@@ -46,7 +46,7 @@ function pageBroker() {
       },
     },
   });
-  return { broker, browser: new Browser(broker), control };
+  return { broker, browser: new Browser(broker, options), control };
 }
 
 const dialogOpening = { type: "alert", message: "Hello", defaultPrompt: "" };
@@ -241,4 +241,28 @@ test("when even the newest line is longer than the limit, it is cut instead of l
   const alone = await only.browser.networkRequests(5, {});
   assert.doesNotMatch(alone, /older/, "nothing was left out before it");
   assert.match(alone, /^GET pending https:\/\/example\.com\/x+… \[\d+ more characters\]$/);
+});
+
+test("what Browser tells the agent names tab_claim only when that tool is on", async () => {
+  for (const [claim, expected] of [[true, /Ask the user before continuing\. If they agree, take the tab back with tab_claim\./], [false, /Ask the user before continuing\.$/]]) {
+    const broker = createFakeBroker();
+    const browser = new Browser(broker, { claim });
+    await browser.claimTab(5);
+    broker.emit("tab.released", { tabId: 5, reason: "canceled_by_user" });
+    await assert.rejects(browser.snapshot(5), (error) => expected.test(error.message) && (claim || !/tab_claim/.test(error.message)));
+  }
+});
+
+test("the note on a cut snapshot names evaluate only when that tool is on", async () => {
+  for (const [evaluate, note] of [
+    [true, "[Snapshot truncated at 40000 characters. Scroll or use evaluate to read the rest.]"],
+    [false, "[Snapshot truncated at 40000 characters. Scroll to read the rest.]"],
+  ]) {
+    const { browser, control } = pageBroker({ evaluate });
+    await browser.claimTab(5);
+    control.pageScript.snapshotPage = () => ({ text: "Page: T\n- button \"A\" [ref=e1]", refCount: 1, truncated: true });
+    assert.equal(await browser.snapshot(5), `Page: T\n- button "A" [ref=e1]\n${note}`);
+    control.pageScript.snapshotPage = () => ({ text: "Page: T", refCount: 0, truncated: false });
+    assert.equal(await browser.snapshot(5), "Page: T", "no note when nothing was cut");
+  }
 });

@@ -232,7 +232,7 @@ function requireControllable(tab) {
 
 function requireOwnedTab(agent, tabId) {
   if (tabOwners.get(tabId) !== agent) {
-    throw new Error(`Tab ${tabId} is not controlled by this agent. Open a tab with tab_open, or claim one the user named with tab_claim.`);
+    throw new Error(`Tab ${tabId} is not controlled by this agent. It may be a tab that this agent never opened or was handed, or one that was released.`);
   }
 }
 

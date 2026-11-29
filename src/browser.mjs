@@ -82,12 +82,16 @@ export class Browser {
   #broker;
   #tabs = new Map(); // tab id -> TabState
   #loadTimeoutMs;
+  #hints;
   #owned = new Set(); // ids of the tabs this agent opened or claimed and still controls
   #stopped = new Map(); // tab id -> why the agent lost the tab, until it claims the tab again
 
-  constructor(broker, { loadTimeoutMs = LOAD_TIMEOUT_MS } = {}) {
+  // claim and evaluate say whether the tab_claim and evaluate tools are on, so that what Browser tells
+  // an agent never sends it to a tool it does not have.
+  constructor(broker, { loadTimeoutMs = LOAD_TIMEOUT_MS, claim = true, evaluate = true } = {}) {
     this.#broker = broker;
     this.#loadTimeoutMs = loadTimeoutMs;
+    this.#hints = { claim, evaluate };
     broker.onEvent((message) => this.#handleEvent(message));
   }
 
@@ -108,7 +112,7 @@ export class Browser {
       this.#owned.delete(params.tabId);
       // "canceled_by_user" means the user dismissed Chrome's debugging bar to stop the agent.
       if (event === "tab.released" && params.reason === "canceled_by_user") {
-        this.#stopped.set(params.tabId, `The user stopped agent control of tab ${params.tabId} by dismissing Chrome's debugging bar. Ask the user before continuing. If they agree, take the tab back with tab_claim.`);
+        this.#stopped.set(params.tabId, `The user stopped agent control of tab ${params.tabId} by dismissing Chrome's debugging bar. Ask the user before continuing.${this.#hints.claim ? " If they agree, take the tab back with tab_claim." : ""}`);
       } else if (event === "tab.released" && params.reason === "blocked_address") {
         this.#stopped.set(params.tabId, `Tab ${params.tabId} went to a page that agents may not control (a browser page or an extension's page), so it was released. Open a new tab instead.`);
       } else {
@@ -464,11 +468,12 @@ export class Browser {
 
   async snapshot(tabId) {
     await this.#ready(tabId);
-    const { text } = await this.#runInPage(tabId, snapshotPage, { maxLength: SNAPSHOT_MAX_LENGTH });
+    const { text, truncated } = await this.#runInPage(tabId, snapshotPage, { maxLength: SNAPSHOT_MAX_LENGTH });
     const state = this.#state(tabId);
     state.snapshotTaken = true;
     state.refsLostByReattach = false;
-    return text;
+    if (!truncated) return text;
+    return `${text}\n[Snapshot truncated at ${SNAPSHOT_MAX_LENGTH} characters. ${this.#hints.evaluate ? "Scroll or use evaluate to read the rest." : "Scroll to read the rest."}]`;
   }
 
   async #mouseAt(tabId, ref, events) {

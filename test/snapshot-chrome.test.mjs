@@ -173,3 +173,12 @@ test("a page that only just fits is complete, and the limit applies to the outli
   assert.equal(result.refCount, 40);
   assert.doesNotMatch(result.text, /truncated/);
 });
+
+test("with evaluate turned off, the note on a cut snapshot does not send the agent to it", { skip }, async () => {
+  const quiet = new Browser(chrome.broker, { evaluate: false });
+  await snapshotOf(manyButtons(5000));
+  await quiet.claimTab(tab);
+  const text = await quiet.snapshot(tab);
+  assert.match(text, /\[Snapshot truncated at 40000 characters\. Scroll to read the rest\.\]$/);
+  assert.doesNotMatch(text, /evaluate/);
+});
