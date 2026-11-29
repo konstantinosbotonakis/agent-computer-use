@@ -22,6 +22,8 @@ npx @csltd/agent-computer-use install
 
 On Windows, run the same command in PowerShell or Command Prompt. `~` is your user folder, so the files go to `%USERPROFILE%\.agent-computer-use`. `install` finds browsers by their `%LOCALAPPDATA%` profile folders, writes the host manifest to `%USERPROFILE%\.agent-computer-use`, and points each browser's `HKEY_CURRENT_USER\Software\...\NativeMessagingHosts\com.agentcomputeruse.host` registry key at it. No administrator rights are needed.
 
+Run `install` from a regular terminal (PowerShell, Command Prompt or Windows Terminal), not from a terminal or agent running inside a packaged Microsoft Store or MSIX app such as the Claude desktop app. Windows redirects registry writes from packaged apps to a private copy, so the browser never sees the registration, while `doctor` run from inside that app still reports it as registered. If `install` already ran from such an app, run it again from a regular terminal.
+
 Then:
 
 1. Open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and choose `~/.agent-computer-use/extension`. This step goes away once the extension is listed on the Chrome Web Store.
