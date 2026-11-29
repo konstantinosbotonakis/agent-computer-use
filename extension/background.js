@@ -100,16 +100,44 @@ async function listTabs(agent) {
   };
 }
 
-// A group that already has this title in the window is reused and keeps its colour, unless the
-// agent passed one. A new group gets color, or defaultColor when the agent did not choose.
-async function addToGroup(tab, title, color, defaultColor) {
-  const [existingGroup] = await chrome.tabGroups.query({ windowId: tab.windowId, title });
-  if (existingGroup) {
-    await chrome.tabs.group({ groupId: existingGroup.id, tabIds: tab.id });
-    if (color) await chrome.tabGroups.update(existingGroup.id, { color });
+// The tab groups this extension made: window id and title -> group id. An agent's tab only ever
+// joins one of these, never a group the user made with the same name, whose tabs it should not
+// share a group with. (tabGroups.query would not do either: its title is a pattern.)
+const agentGroups = new Map();
+const groupQueues = new Map(); // key -> the last request to join that group, so requests go one by one
+
+function groupKey(windowId, title) {
+  return `${windowId}\u0000${title}`;
+}
+
+// Joins the group this extension made for the title in the tab's window, and keeps its colour
+// unless the agent passed one. A new group gets color, or defaultColor when the agent did not
+// choose. Requests for one group run one after the other, so two agents starting a task at the
+// same moment do not each make a group.
+function addToGroup(tab, title, color, defaultColor) {
+  const key = groupKey(tab.windowId, title);
+  const request = (groupQueues.get(key) ?? Promise.resolve())
+    .catch(() => {})
+    .then(() => joinGroup(key, tab, title, color, defaultColor));
+  groupQueues.set(key, request);
+  request.then(
+    () => groupQueues.get(key) === request && groupQueues.delete(key),
+    () => groupQueues.get(key) === request && groupQueues.delete(key),
+  );
+  return request;
+}
+
+async function joinGroup(key, tab, title, color, defaultColor) {
+  const known = agentGroups.get(key);
+  // The user can close a group or drag it to another window.
+  const existing = known === undefined ? null : await chrome.tabGroups.get(known).catch(() => null);
+  if (existing && existing.windowId === tab.windowId) {
+    await chrome.tabs.group({ groupId: existing.id, tabIds: tab.id });
+    if (color) await chrome.tabGroups.update(existing.id, { color });
     return;
   }
   const groupId = await chrome.tabs.group({ tabIds: tab.id, createProperties: { windowId: tab.windowId } });
+  agentGroups.set(key, groupId);
   const groupColor = color ?? defaultColor;
   await chrome.tabGroups.update(groupId, groupColor ? { title, color: groupColor } : { title });
 }
@@ -281,6 +309,10 @@ chrome.debugger.onDetach.addListener((source, reason) => {
     return;
   }
   notifyOwner(source.tabId, "tab.detached", { reason });
+});
+
+chrome.tabGroups.onRemoved.addListener((group) => {
+  for (const [key, id] of agentGroups) if (id === group.id) agentGroups.delete(key);
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {

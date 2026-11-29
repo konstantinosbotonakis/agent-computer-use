@@ -302,3 +302,61 @@ test("a pong that carries an agent's id is not the host's, and does not reload t
   assert.equal(extension.calls.filter(([name]) => name === "runtime.reload").length, 0);
   assert.equal(extension.state.storage?.reloadedForBuild, undefined);
 });
+
+// A group the user made, which an agent's tabs must stay out of.
+function usersGroup(extension, title, color = "red", windowId = 1) {
+  const group = { id: extension.state.nextId++, windowId, title, color };
+  extension.state.groups.push(group);
+  return group;
+}
+
+const joinedGroups = (extension) => extension.calls.filter(([name]) => name === "tabs.group").map(([, call]) => call.groupId);
+
+test("an agent's tabs do not join a group the user made with the same name", async () => {
+  const extension = loadExtension({ windows: [normalWindow(1)] });
+  const mine = usersGroup(extension, "🔎 Research");
+
+  await extension.send("tabs.open", { url: "about:blank", group: "🔎 Research", defaultColor: "green" });
+  assert.equal(extension.state.groups.length, 2, "the agent made a group of its own");
+  assert.equal(joinedGroups(extension).includes(mine.id), false);
+  assert.equal(mine.color, "red", "and left the user's group alone");
+
+  const [, theirs] = extension.state.groups;
+  await extension.send("tabs.open", { url: "about:blank", group: "🔎 Research" });
+  assert.deepEqual(joinedGroups(extension), [theirs.id, theirs.id], "the first tab made the agent's group, and later tabs join it");
+  assert.equal(extension.state.groups.length, 2);
+});
+
+test("a title with wildcard characters is only ever an exact title", async () => {
+  const extension = loadExtension({ windows: [normalWindow(1)] });
+  const mine = usersGroup(extension, "Reading");
+  await extension.send("tabs.open", { url: "about:blank", group: "*" });
+  assert.equal(joinedGroups(extension).includes(mine.id), false);
+  assert.deepEqual(extension.state.groups.map((group) => group.title), ["Reading", "*"]);
+});
+
+test("a group the user closed, or moved to another window, is not reused", async () => {
+  const extension = loadExtension({ windows: [normalWindow(1), normalWindow(2, { focused: false })] });
+  await extension.send("tabs.open", { url: "about:blank", group: "Task" });
+  const [first] = extension.state.groups;
+
+  extension.state.groups = [];
+  extension.listeners["tabGroups.removed"](first);
+  await extension.send("tabs.open", { url: "about:blank", group: "Task" });
+  assert.equal(extension.state.groups.length, 1, "closing the group made a new one");
+
+  extension.state.groups[0].windowId = 99; // dragged to another window
+  await extension.send("tabs.open", { url: "about:blank", group: "Task" });
+  assert.equal(extension.state.groups.length, 2, "a group in another window cannot take the tab");
+});
+
+test("two agents starting the same task together share one group", async () => {
+  const extension = loadExtension({ windows: [normalWindow(1)] });
+  await Promise.all([
+    extension.send("tabs.open", { url: "about:blank", group: "Shared task" }, 1),
+    extension.send("tabs.open", { url: "about:blank", group: "Shared task" }, 2),
+    extension.send("tabs.open", { url: "about:blank", group: "Shared task" }, 3),
+  ]);
+  assert.equal(extension.state.groups.length, 1);
+  assert.equal(new Set(joinedGroups(extension)).size, 1, "all three tabs are in that one group");
+});

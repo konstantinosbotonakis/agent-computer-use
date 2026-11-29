@@ -94,10 +94,10 @@ flowchart LR
 
 ## Tab groups and colours
 
-Every tab an agent opens goes into a tab group named after its task, so you can see at a glance which tabs belong to an agent and which are yours. A group that already has that title in the window is reused. Otherwise a new one is made.
+Every tab an agent opens goes into a tab group named after its task, so you can see at a glance which tabs belong to an agent and which are yours. Tabs join the group the extension already made for that title in the window. They never join a group you made yourself, even one with the same name. Otherwise a new group is made. The extension forgets its groups when you close them, or when Chrome restarts its background worker, so the next tab then makes a new group.
 
 - Each group title gets its own colour, worked out from the title, so the same task is always the same colour from one run to the next. Grey is not used, because it is what Chrome gives an uncoloured group.
-- `tab_open` takes an optional `color` (`grey`, `blue`, `red`, `yellow`, `green`, `pink`, `purple`, `cyan` or `orange`). It repaints the group if it already exists. Without it, an existing group keeps the colour it has.
+- `tab_open` takes an optional `color` (`grey`, `blue`, `red`, `yellow`, `green`, `pink`, `purple`, `cyan` or `orange`). It repaints the group if the extension already made it. Without it, an existing group keeps the colour it has.
 - `AGENT_COMPUTER_USE_GROUP` sets the title agents use when they do not give one. `AGENT_COMPUTER_USE_COLOR` sets the colour of every new group, in place of the one worked out from the title.
 
 ## Several browsers and profiles
