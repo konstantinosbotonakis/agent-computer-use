@@ -1,16 +1,18 @@
 #!/usr/bin/env node
+import crypto from "node:crypto";
 import fs from "node:fs";
-import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Desktop, ensureHelper, stopKeepAwake } from "../src/desktop.mjs";
+import { describeHost, discoverHosts } from "../src/hosts.mjs";
 import {
-  BROKER_SOCKET,
+  browserDataDirectories,
   EXTENSION_ID,
   HOST_LAUNCHER,
   INSTALLED_EXTENSION_DIR,
   INSTALLED_HOST_DIR,
+  launcherScript,
   NATIVE_HOST_NAME,
   stableNodePath,
   STATE_DIR,
@@ -21,28 +23,14 @@ const IS_WINDOWS = process.platform === "win32";
 const PROJECT_DIR = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const EXTENSION_DIR = path.join(PROJECT_DIR, "extension");
 const HOST_FILES = ["native-host.mjs", "native-messaging.mjs", "paths.mjs"];
+const BUILD_ID_FILE = "build-id.txt";
 const CLI_SCRIPT = fileURLToPath(import.meta.url);
 const PACKAGE = JSON.parse(fs.readFileSync(path.join(PROJECT_DIR, "package.json"), "utf8"));
 const RUNS_FROM_NPM = PROJECT_DIR.split(path.sep).includes("node_modules");
 
 // Folders where Chromium-based browsers look for native messaging host manifests.
 function nativeHostDirectories() {
-  const home = os.homedir();
-  const browserDirectories =
-    process.platform === "darwin"
-      ? [
-          "Library/Application Support/Google/Chrome",
-          "Library/Application Support/Google/Chrome Beta",
-          "Library/Application Support/Google/Chrome Canary",
-          "Library/Application Support/Chromium",
-          "Library/Application Support/BraveSoftware/Brave-Browser",
-          "Library/Application Support/Microsoft Edge",
-        ]
-      : [".config/google-chrome", ".config/google-chrome-beta", ".config/chromium", ".config/BraveSoftware/Brave-Browser", ".config/microsoft-edge"];
-  return browserDirectories
-    .map((directory) => path.join(home, directory))
-    .filter((directory) => fs.existsSync(directory))
-    .map((directory) => path.join(directory, "NativeMessagingHosts"));
+  return browserDataDirectories().map((directory) => path.join(directory, "NativeMessagingHosts"));
 }
 
 // On Windows, browsers find native hosts through a registry key whose default value is the
@@ -85,6 +73,29 @@ function allowedOrigins(manifestPath, extraIds) {
   return [...origins];
 }
 
+// The files under a folder, as paths relative to it. (readdirSync can do this itself from Node 20.1, but
+// the package supports 20.0.)
+function listFiles(directory, prefix = "") {
+  return fs.readdirSync(path.join(directory, prefix), { withFileTypes: true }).flatMap((entry) => {
+    const relative = path.join(prefix, entry.name);
+    return entry.isDirectory() ? listFiles(directory, relative) : [relative];
+  });
+}
+
+// A short hash of the extension's files and the host's, which changes whenever install would
+// replace either. Install writes it next to both, and the extension reloads itself when the host
+// reports a different one than the extension was loaded with.
+function buildId() {
+  const hash = crypto.createHash("sha256");
+  const files = listFiles(EXTENSION_DIR)
+    .filter((name) => !name.endsWith(".DS_Store") && name !== BUILD_ID_FILE)
+    .map((name) => ["extension", name, path.join(EXTENSION_DIR, name)])
+    .concat(HOST_FILES.map((name) => ["host", name, path.join(PROJECT_DIR, "src", name)]))
+    .sort((a, b) => `${a[0]}/${a[1]}`.localeCompare(`${b[0]}/${b[1]}`));
+  for (const [kind, name, file] of files) hash.update(`${kind}/${name}\0`).update(fs.readFileSync(file)).update("\0");
+  return hash.digest("hex").slice(0, 16);
+}
+
 async function install(extraIds) {
   if (process.platform !== "darwin" && process.platform !== "linux" && !IS_WINDOWS) {
     throw new Error("Agent Computer Use supports macOS, Linux and Windows.");
@@ -97,14 +108,19 @@ async function install(extraIds) {
   for (const file of HOST_FILES) fs.copyFileSync(path.join(PROJECT_DIR, "src", file), path.join(INSTALLED_HOST_DIR, file));
   fs.rmSync(INSTALLED_EXTENSION_DIR, { recursive: true, force: true });
   fs.cpSync(EXTENSION_DIR, INSTALLED_EXTENSION_DIR, { recursive: true, filter: (source) => !source.endsWith(".DS_Store") });
+  const id = buildId();
+  fs.writeFileSync(path.join(INSTALLED_EXTENSION_DIR, BUILD_ID_FILE), id + "\n");
+  fs.writeFileSync(path.join(INSTALLED_HOST_DIR, BUILD_ID_FILE), id + "\n");
 
   // Chrome starts native hosts with a minimal environment, so the launcher names node by its full
   // path. Homebrew's own folder for the running version is gone after the next brew upgrade, so
   // the path is the stable one, such as /opt/homebrew/bin/node, when there is one.
   const nodePath = stableNodePath();
   const hostScript = path.join(INSTALLED_HOST_DIR, "native-host.mjs");
+  // Chrome does not pass the install's environment on, so a folder chosen with AGENT_COMPUTER_USE_HOME
+  // is written into the launcher, and the host uses the same folder as the agents do.
+  fs.writeFileSync(HOST_LAUNCHER, launcherScript({ nodePath, hostScript, home: process.env.AGENT_COMPUTER_USE_HOME }), { mode: 0o755 });
   if (IS_WINDOWS) {
-    fs.writeFileSync(HOST_LAUNCHER, `@echo off\r\n"${nodePath}" "${hostScript}" %*\r\n`);
     const browsers = installedWindowsBrowsers();
     if (browsers.length === 0) throw new Error("No Chrome, Chromium, Brave or Edge profile folder was found.");
     fs.writeFileSync(WINDOWS_MANIFEST, JSON.stringify(hostManifest(WINDOWS_MANIFEST, extraIds), null, 2) + "\n");
@@ -113,7 +129,6 @@ async function install(extraIds) {
       console.log(`Registered the native host for ${browser.name} (${browser.key})`);
     }
   } else {
-    fs.writeFileSync(HOST_LAUNCHER, `#!/bin/sh\nexec "${nodePath}" "${hostScript}"\n`, { mode: 0o755 });
     const directories = nativeHostDirectories();
     if (directories.length === 0) throw new Error("No Chrome, Chromium, Brave or Edge profile folder was found.");
     for (const directory of directories) {
@@ -134,8 +149,8 @@ async function install(extraIds) {
   // On Windows npx is a .cmd script, which agents can only start through cmd.
   const mcpCommand = RUNS_FROM_NPM
     ? IS_WINDOWS
-      ? `command: cmd\n   args:    ["/c", "npx", "-y", "${PACKAGE.name}", "mcp"]`
-      : `command: npx\n   args:    ["-y", "${PACKAGE.name}", "mcp"]`
+      ? `command: cmd\n   args:    ["/c", "npx", "-y", "${PACKAGE.name}@${PACKAGE.version}", "mcp"]`
+      : `command: npx\n   args:    ["-y", "${PACKAGE.name}@${PACKAGE.version}", "mcp"]`
     : IS_WINDOWS
       ? `command: ${nodePath}\n   args:    [${JSON.stringify(CLI_SCRIPT)}, "mcp"]`
       : `command: ${nodePath}\n   args:    ["${CLI_SCRIPT}", "mcp"]`;
@@ -146,7 +161,7 @@ Next steps:
    (If the extension was already loaded, click its reload button instead.)
 2. Add this MCP server to your agent:
    ${mcpCommand}
-3. Check the setup: ${RUNS_FROM_NPM ? `npx ${PACKAGE.name} doctor` : `node ${CLI_SCRIPT} doctor`}`);
+3. Check the setup: ${RUNS_FROM_NPM ? `npx ${PACKAGE.name}@${PACKAGE.version} doctor` : `node ${CLI_SCRIPT} doctor`}`);
 }
 
 async function uninstall() {
@@ -168,29 +183,6 @@ async function uninstall() {
   console.log("Removed the native host registration. Remove the extension at chrome://extensions.");
 }
 
-function ping() {
-  return new Promise((resolve, reject) => {
-    const socket = net.createConnection(BROKER_SOCKET);
-    const timer = setTimeout(() => {
-      socket.destroy();
-      reject(new Error("the extension did not answer within 5 seconds"));
-    }, 5000);
-    socket.setEncoding("utf8");
-    socket.once("connect", () => socket.write(JSON.stringify({ id: 1, op: "ping" }) + "\n"));
-    socket.once("data", (line) => {
-      clearTimeout(timer);
-      socket.end();
-      const message = JSON.parse(line.split("\n")[0]);
-      if (message.error) reject(new Error(message.error));
-      else resolve(message.result);
-    });
-    socket.once("error", (error) => {
-      clearTimeout(timer);
-      reject(error);
-    });
-  });
-}
-
 async function doctor() {
   let healthy = true;
   const report = (ok, message) => {
@@ -210,17 +202,23 @@ async function doctor() {
     report(manifests.length > 0, manifests.length ? `native host registered for ${manifests.length} browser(s)` : "native host not registered: run agent-computer-use install");
   }
   report(fs.existsSync(HOST_LAUNCHER), fs.existsSync(HOST_LAUNCHER) ? `host launcher at ${HOST_LAUNCHER}` : "host launcher missing: run agent-computer-use install");
-  try {
-    const { version } = await ping();
-    report(true, `extension ${version} answered through ${BROKER_SOCKET}`);
+  // The extension in every connected profile answers, so each one is checked on its own.
+  const hosts = await discoverHosts({ timeoutMs: 5000 });
+  if (hosts.length === 0) {
+    report(false, "extension not reachable. Check that Chrome is running and the extension is loaded and enabled.");
+  }
+  for (const host of hosts) {
+    const lastUsed = host.lastFocusedAt ? `last used ${new Date(host.lastFocusedAt).toLocaleString()}` : "not used since the extension started";
+    report(true, `extension ${host.version} answered for ${describeHost(host)} (${lastUsed})`);
     report(
-      version === PACKAGE.version,
-      version === PACKAGE.version
-        ? `extension and package are both version ${version}`
-        : `extension ${version} differs from package ${PACKAGE.version}: run install again, then reload the extension`,
+      host.version === PACKAGE.version,
+      host.version === PACKAGE.version
+        ? `extension and package are both version ${host.version}`
+        : `extension ${host.version} differs from package ${PACKAGE.version}: run install again, then reload the extension`,
     );
-  } catch (error) {
-    report(false, `extension not reachable (${error.code ?? error.message}). Check that Chrome is running and the extension is loaded and enabled.`);
+  }
+  if (hosts.length > 1) {
+    note("info", "several profiles are connected: agents use the one you used last, or the one named in AGENT_COMPUTER_USE_PROFILE");
   }
   // Desktop control is optional, so these lines never make doctor fail.
   if (process.platform === "darwin") {

@@ -7,18 +7,29 @@ Agent Computer Use is a Chrome extension plus a small program that runs on your 
 The extension works only when coding agents on your computer ask it to. It handles:
 
 - **Tab details:** the title, URL and tab group of your open tabs, when an agent asks for the tab list.
+- **Profile details:** the email address of the account your Chrome profile is signed in to (if any), the name you gave the profile in the extension's popup, the name Chrome shows for the profile, the browser's name and when you last used one of its windows. The email is shared only if you tick **Show agents this profile's account email** in the extension's popup, which grants Chrome's optional identity permission. Until you do, the extension does not read it, and the local program leaves out the account it finds in the browser's files. Clearing the box stops sharing it. The local program reads the profile's name and account from the browser's own Local State file on your computer, after it has found which profile folder the extension runs in (see "What is stored on your computer"). Agents use these details to tell several profiles apart and to work in the one you used last. Every agent you connect can see them, for every profile that has the extension, unless you turn that off with `AGENT_COMPUTER_USE_ALLOW_PROFILE_SWITCH`.
 - **Website content:** the text, page structure, screenshots, console messages and network request details of tabs that an agent opened or that you asked it to use.
 - **Input you ask an agent to make:** text the agent types and the clicks and key presses it sends to those tabs.
 
+## What is stored on your computer
+
+The extension keeps three small values in Chrome's extension storage (`chrome.storage.local`), in your profile on your computer. Chrome removes them when you remove the extension.
+
+- `profileLabel`: the name you type under "Name this profile" in the popup, if you do.
+- `profileToken`: a random token, made once. It says nothing about you. The local program looks for it in the browser's files on your computer, to find which profile folder the extension runs in.
+- `reloadedForBuild`: the build id of the last install that the extension reloaded itself for, which keeps it from reloading again and again.
+
+The local program keeps `~/.agent-computer-use/profile-cache.json`, which records where each token was found (a browser data folder and a profile folder name), so it does not have to look again. `install` also copies the program and the extension to `~/.agent-computer-use`. `uninstall` removes those copies. Delete the folder `~/.agent-computer-use` to remove everything, this cache included.
+
 ## Where that data goes
 
-The extension sends this data only to the Agent Computer Use program on the same computer, through Chrome native messaging. That program passes it to the coding agents you connected. It does not leave your computer through the extension.
+The extension sends the data above only to the Agent Computer Use program on the same computer, through Chrome native messaging. That program passes it to the coding agents you connected. It does not leave your computer through the extension or the program.
 
-What a coding agent does with the data after that is governed by that agent and its provider, not by Agent Computer Use. Many agents send what they read to a cloud AI model.
+What a coding agent does with the data after that is governed by that agent and its provider, not by Agent Computer Use. Many agents send what they read, including page content, tab titles and addresses, your account email and your profile names, to a cloud AI model.
 
 ## What is not collected
 
-Custom Services Limited collects nothing. The extension and the local program contain no analytics, telemetry, advertising or remote servers, and they store no data beyond what Chrome keeps while a tab is open.
+Custom Services Limited collects nothing. The extension and the local program contain no analytics, telemetry, advertising or remote servers, and they send nothing to anyone. Beyond what Chrome keeps while a tab is open, the only things they store are the ones listed under "What is stored on your computer".
 
 ## Limited use
 

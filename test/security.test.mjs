@@ -73,3 +73,17 @@ test("with evaluate on, javascript: addresses are not stopped by this server", a
   const result = await client.callTool("tab_open", { url: "javascript:alert(1)" });
   assert.match(result.content[0].text, /not reachable/, "it got as far as looking for Chrome");
 });
+
+test("AGENT_COMPUTER_USE_ALLOW_PROFILE_SWITCH=0 leaves out profile_use and the profile option of tab_open", async (t) => {
+  const all = await browserToolNames(t, {});
+  assert.ok(all.includes("profile_use"));
+  const allowed = await startMcpClient({});
+  t.after(allowed.stop);
+  assert.ok("profile" in (await allowed.tool("tab_open")).inputSchema.properties);
+  for (const value of ["0", "false"]) {
+    const client = await startMcpClient({ AGENT_COMPUTER_USE_ALLOW_PROFILE_SWITCH: value });
+    t.after(client.stop);
+    assert.deepEqual((await client.toolNames()).filter((name) => !name.startsWith("desktop_")), all.filter((name) => name !== "profile_use"), value);
+    assert.equal("profile" in (await client.tool("tab_open")).inputSchema.properties, false, value);
+  }
+});

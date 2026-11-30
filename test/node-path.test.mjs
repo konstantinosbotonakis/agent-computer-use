@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { stableNodePath } from "../src/paths.mjs";
+import { TEMP_ROOT } from "./temp-root.mjs";
 
 const CLI = fileURLToPath(new URL("../bin/agent-computer-use.mjs", import.meta.url));
 
@@ -18,7 +18,7 @@ function nodeLink(directory) {
 }
 
 test("stableNodePath prefers a node on PATH that is not in a version-specific folder", (t) => {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "acu-node-")));
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(TEMP_ROOT, "acu-node-")));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const cellar = nodeLink(path.join(root, "opt/homebrew/Cellar/node/26.13.1_4/bin"));
   const nvm = nodeLink(path.join(root, ".nvm/versions/node/v22.1.0/bin"));
@@ -41,7 +41,7 @@ test("stableNodePath prefers a node on PATH that is not in a version-specific fo
 
 // Windows gets a .cmd launcher, and its node is always the running one.
 test("install writes the stable node path into the launcher and the MCP settings it prints", { skip: process.platform === "win32" }, (t) => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), "acu-home-"));
+  const home = fs.mkdtempSync(path.join(TEMP_ROOT, "acu-home-"));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   fs.mkdirSync(path.join(home, process.platform === "darwin" ? "Library/Application Support/Google/Chrome" : ".config/google-chrome"), { recursive: true });
   const stateDir = path.join(home, ".agent-computer-use");
@@ -52,7 +52,7 @@ test("install writes the stable node path into the launcher and the MCP settings
   const output = execFileSync(process.execPath, [CLI, "install"], { env, encoding: "utf8" });
 
   const launcher = fs.readFileSync(path.join(stateDir, "native-host.sh"), "utf8");
-  assert.match(launcher, new RegExp(`^exec "${stable.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}" `, "m"));
+  assert.match(launcher, new RegExp(`^exec '${stable.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}' `, "m"));
   assert.equal(launcher.includes("Cellar"), false);
   assert.match(output, new RegExp(`command: ${stable.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\n`));
 });

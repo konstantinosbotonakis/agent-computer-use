@@ -7,7 +7,13 @@ import { promisify } from "node:util";
 const execFileAsync = promisify(execFile);
 
 export const registry = {
-  run: (args) => execFileAsync("reg", args, { windowsHide: true }),
+  run: (args) => {
+    // A test sets ACU_TEST_REGISTRY and loads test/fixtures/fake-registry.mjs, which replaces this
+    // function. If a call gets here anyway, the fake did not reach this copy of the module, and the
+    // call would write to the registry of the person running the tests.
+    if (process.env.ACU_TEST_REGISTRY) return Promise.reject(new Error("Refusing to run reg.exe while ACU_TEST_REGISTRY is set: the fake registry was not loaded into this module."));
+    return execFileAsync("reg", args, { windowsHide: true });
+  },
 };
 
 export async function setDefaultValue(key, value) {

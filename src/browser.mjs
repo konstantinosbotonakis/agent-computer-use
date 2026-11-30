@@ -1,12 +1,20 @@
 import crypto from "node:crypto";
+import { describeHost } from "./hosts.mjs";
 import { parseKeyCombo } from "./keys.mjs";
-import { describePage, focusElement, locateElement, readPageText, scrollPage, selectOptions, snapshotPage } from "./page-scripts.mjs";
+import { describePage, deviceScale, focusElement, locateElement, pageHasText, revealElement, scrollPage, selectOptions, snapshotPage } from "./page-scripts.mjs";
 
 const SNAPSHOT_MAX_LENGTH = 40_000;
 const CONSOLE_LIMIT = 500;
+// One console message is cut to this many characters, and no tool result that carries page data is
+// longer than RESULT_LIMIT, so a chatty page or a big value cannot fill the agent's context.
+const CONSOLE_MESSAGE_LIMIT = 2_000;
+const RESULT_LIMIT = 40_000;
 const NETWORK_LIMIT = 300;
 const LOAD_TIMEOUT_MS = 30_000;
 const ISOLATED_WORLD_NAME = "agent-computer-use";
+// A full page screenshot is scaled down so that neither side is more than this many device pixels.
+// Longer pages would make an image that is huge to send and too big for the agent to use.
+const MAX_SCREENSHOT_SIDE = 8000;
 
 // The colours Chrome offers for a tab group.
 export const GROUP_COLORS = ["grey", "blue", "red", "yellow", "green", "pink", "purple", "cyan", "orange"];
@@ -31,6 +39,22 @@ export function defaultGroupColor(title, env = process.env) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+function truncate(text, limit) {
+  return text.length > limit ? `${text.slice(0, limit)}… [${text.length - limit} more characters]` : text;
+}
+
+// Lines for a tool result. When they are too long, the newest are kept and the rest are counted.
+function limitLines(lines, limit, what) {
+  let total = 0;
+  let first = lines.length;
+  while (first > 0 && total + lines[first - 1].length + 1 <= limit) total += lines[--first].length + 1;
+  // A newest line that is longer than the limit on its own is cut, rather than leaving nothing.
+  const tooLong = first === lines.length;
+  if (tooLong) first = lines.length - 1;
+  const kept = tooLong ? truncate(lines[first], limit) : lines.slice(first).join("\n");
+  return first > 0 ? `[${first} older ${what} left out, to keep this under ${limit} characters.]\n${kept}` : kept;
+}
+
 function trimToLimit(list, limit) {
   if (list.length > limit) list.splice(0, list.length - limit);
 }
@@ -46,19 +70,28 @@ class TabState {
   mainFrameId = null;
   loading = false;
   dialog = null;
-  stoppedByUser = false;
+  snapshotTaken = false;
+  refsLostByReattach = false;
   consoleMessages = [];
   networkRequests = new Map(); // request id -> summary
-  loadWaiters = [];
+  navigationWaits = new Set(); // navigations that a tool is waiting to see finish
 }
 
 // Tab-level browser actions for one agent, built on the native host bridge.
 export class Browser {
   #broker;
   #tabs = new Map(); // tab id -> TabState
+  #loadTimeoutMs;
+  #hints;
+  #owned = new Set(); // ids of the tabs this agent opened or claimed and still controls
+  #stopped = new Map(); // tab id -> why the agent lost the tab, until it claims the tab again
 
-  constructor(broker) {
+  // claim and evaluate say whether the tab_claim and evaluate tools are on, so that what Browser tells
+  // an agent never sends it to a tool it does not have.
+  constructor(broker, { loadTimeoutMs = LOAD_TIMEOUT_MS, claim = true, evaluate = true } = {}) {
     this.#broker = broker;
+    this.#loadTimeoutMs = loadTimeoutMs;
+    this.#hints = { claim, evaluate };
     broker.onEvent((message) => this.#handleEvent(message));
   }
 
@@ -70,28 +103,41 @@ export class Browser {
   #handleEvent({ event, params }) {
     if (event === "bridge.closed") {
       this.#tabs.clear();
+      this.#owned.clear();
+      this.#stopped.clear();
+      return;
+    }
+    if (event === "tab.closed" || event === "tab.released") {
+      this.#tabs.delete(params.tabId);
+      this.#owned.delete(params.tabId);
+      // "canceled_by_user" means the user dismissed Chrome's debugging bar to stop the agent.
+      if (event === "tab.released" && params.reason === "canceled_by_user") {
+        this.#stopped.set(params.tabId, `The user stopped agent control of tab ${params.tabId} by dismissing Chrome's debugging bar. Ask the user before continuing.${this.#hints.claim ? " If they agree, take the tab back with tab_claim." : ""}`);
+      } else if (event === "tab.released" && params.reason === "blocked_address") {
+        this.#stopped.set(params.tabId, `Tab ${params.tabId} went to a page that agents may not control (a browser page or an extension's page), so it was released. Open a new tab instead.`);
+      } else {
+        this.#stopped.delete(params.tabId);
+      }
       return;
     }
     const state = this.#tabs.get(params.tabId);
     if (!state) return;
-    if (event === "tab.closed" || event === "tab.released") {
-      this.#tabs.delete(params.tabId);
-    } else if (event === "tab.detached") {
+    if (event === "tab.detached") {
       state.worldContextId = null;
-      if (params.reason === "canceled_by_user") state.stoppedByUser = true;
     } else if (event === "cdp.event") {
       this.#handleDevToolsEvent(state, params.method, params.params);
     }
   }
 
   #handleDevToolsEvent(state, method, params) {
+    // Events from iframes carry their own frame id, and must not end a wait for the page.
     const isMainFrame = (frameId) => !state.mainFrameId || frameId === state.mainFrameId;
     switch (method) {
       case "Runtime.consoleAPICalled": {
         const frame = params.stackTrace?.callFrames?.[0];
         state.consoleMessages.push({
           level: params.type,
-          text: params.args.map(formatRemoteValue).join(" "),
+          text: truncate(params.args.map(formatRemoteValue).join(" "), CONSOLE_MESSAGE_LIMIT),
           location: frame ? `${frame.url}:${frame.lineNumber + 1}` : "",
         });
         break;
@@ -100,13 +146,13 @@ export class Browser {
         const details = params.exceptionDetails;
         state.consoleMessages.push({
           level: "error",
-          text: details.exception?.description ?? details.text,
+          text: truncate(details.exception?.description ?? details.text, CONSOLE_MESSAGE_LIMIT),
           location: details.url ? `${details.url}:${details.lineNumber + 1}` : "",
         });
         break;
       }
       case "Log.entryAdded":
-        state.consoleMessages.push({ level: params.entry.level, text: params.entry.text, location: params.entry.url ?? "" });
+        state.consoleMessages.push({ level: params.entry.level, text: truncate(params.entry.text, CONSOLE_MESSAGE_LIMIT), location: params.entry.url ?? "" });
         break;
       case "Network.requestWillBeSent":
         state.networkRequests.set(params.requestId, {
@@ -139,7 +185,7 @@ export class Browser {
       case "Page.frameStoppedLoading":
         if (isMainFrame(params.frameId)) {
           state.loading = false;
-          for (const resolve of state.loadWaiters.splice(0)) resolve("loaded");
+          this.#navigationEvent(state, { loaded: true });
         }
         break;
       case "Page.frameNavigated":
@@ -147,17 +193,17 @@ export class Browser {
           state.mainFrameId = params.frame.id;
           state.worldContextId = null;
           // Pages restored from the back/forward cache do not fire a load event.
-          if (params.type === "BackForwardCacheRestore") {
-            for (const resolve of state.loadWaiters.splice(0)) resolve("loaded");
-          }
+          this.#navigationEvent(state, { navigated: params.frame.loaderId, restored: params.type === "BackForwardCacheRestore" });
         }
         break;
       case "Runtime.executionContextsCleared":
         state.worldContextId = null;
         break;
       case "Page.loadEventFired":
+        this.#navigationEvent(state, { loaded: true });
+        break;
       case "Page.navigatedWithinDocument":
-        for (const resolve of state.loadWaiters.splice(0)) resolve("loaded");
+        if (isMainFrame(params.frameId)) this.#navigationEvent(state, { sameDocument: true });
         break;
     }
     trimToLimit(state.consoleMessages, CONSOLE_LIMIT);
@@ -169,17 +215,24 @@ export class Browser {
 
   // Attaches the debugger if needed and turns on the event streams this class relies on.
   async #ready(tabId, { allowDialog = false } = {}) {
+    if (this.#stopped.has(tabId)) throw new Error(this.#stopped.get(tabId));
     const state = this.#state(tabId);
-    if (state.stoppedByUser) {
-      throw new Error(`The user stopped agent control of tab ${tabId} by dismissing Chrome's debugging bar. Ask the user before continuing.`);
-    }
     const { fresh } = await this.#broker.request("tabs.attach", { tabId });
     if (fresh) {
+      // Everything the page did while the debugger was off is unknown, and the isolated world with
+      // the snapshot's references is gone. Runtime.enable and Log.enable replay what the page
+      // logged earlier, so start the list again and let them fill it.
       state.worldContextId = null;
+      state.dialog = null;
+      state.loading = false;
+      state.consoleMessages = [];
+      if (state.snapshotTaken) state.refsLostByReattach = true;
       await this.cdp(tabId, "Page.enable");
+      state.mainFrameId = (await this.cdp(tabId, "Page.getFrameTree")).frameTree.frame.id;
       await this.cdp(tabId, "Runtime.enable");
       await this.cdp(tabId, "Log.enable");
-      await this.cdp(tabId, "Network.enable");
+      // Only the list of requests is read, never what came back, so no response bodies are kept.
+      await this.cdp(tabId, "Network.enable", { maxTotalBufferSize: 100_000, maxResourceBufferSize: 50_000 });
       // Lets background tabs behave as if focused, so focus and keyboard events work.
       await this.cdp(tabId, "Emulation.setFocusEmulationEnabled", { enabled: true });
     }
@@ -218,7 +271,7 @@ export class Browser {
           throw new Error(response.exceptionDetails.exception?.description ?? response.exceptionDetails.text);
         }
         const value = response.result.value;
-        if (value?.error) throw new Error(value.error);
+        if (value?.error) throw new Error(this.#withResetNote(tabId, value.error));
         return value;
       } catch (error) {
         // The isolated world disappears when the page navigates; create a new one once.
@@ -231,31 +284,89 @@ export class Browser {
     }
   }
 
+  // References live in the isolated world, which a new attach replaces. Say so, so the agent does
+  // not think the page changed under it.
+  #withResetNote(tabId, message) {
+    if (!this.#state(tabId).refsLostByReattach || !/Take a new snapshot/.test(message)) return message;
+    return `${message} The connection to this tab was reset since that snapshot (the debugger detached after a quiet spell, or was attached again), which clears every reference.`;
+  }
+
+  // Returns a note when the page was still loading at the deadline.
   async #waitForDocument(tabId, { leaveBlank }) {
-    const deadline = Date.now() + LOAD_TIMEOUT_MS;
+    const deadline = Date.now() + this.#loadTimeoutMs;
     while (Date.now() < deadline) {
-      const { result } = await this.cdp(tabId, "Runtime.evaluate", {
-        expression: "({ readyState: document.readyState, url: location.href })",
-        returnByValue: true,
-      });
-      if (result.value.readyState === "complete" && !(leaveBlank && result.value.url === "about:blank")) return;
+      try {
+        const { result } = await this.cdp(tabId, "Runtime.evaluate", {
+          expression: "({ readyState: document.readyState, url: location.href })",
+          returnByValue: true,
+        });
+        if (result.value.readyState === "complete" && !(leaveBlank && result.value.url === "about:blank")) return "";
+      } catch (error) {
+        // A page that redirects replaces its execution context while this waits. Ask again.
+        if (!/context|navigated|destroyed/i.test(error.message)) throw error;
+      }
       await sleep(250);
+    }
+    return `The page was still loading after ${this.#loadTimeoutMs / 1000} seconds.`;
+  }
+
+  // A navigation is finished when the main frame has committed it and then loaded. Events arrive in
+  // order, and can arrive before Page.navigate answers with its loader id, so each wait keeps the
+  // events since it began and checks them against the loader id once that is known.
+  #navigationEvent(state, event) {
+    for (const wait of state.navigationWaits) {
+      wait.events.push(event);
+      this.#checkNavigationWait(state, wait);
     }
   }
 
-  async #navigateAndWait(tabId, startNavigation) {
-    const state = this.#state(tabId);
-    const loaded = new Promise((resolve) => {
-      state.loadWaiters.push(resolve);
-      setTimeout(resolve, LOAD_TIMEOUT_MS, "timeout");
-    });
-    const outcome = await startNavigation();
-    if (outcome?.errorText) {
-      state.loadWaiters = [];
-      throw new Error(`Navigation failed: ${outcome.errorText}`);
+  // expectedLoaderId is undefined when the navigation does not say which loader it will use, as
+  // reload and history navigation do. Then any commit of the main frame will do.
+  #checkNavigationWait(state, wait) {
+    if (wait.awaitingLoaderId) return;
+    let committed = false;
+    for (const event of wait.events) {
+      const ours = event.navigated !== undefined && (wait.loaderId === undefined || event.navigated === wait.loaderId);
+      if (ours && event.restored) return this.#finishNavigationWait(state, wait, "loaded");
+      if (ours) committed = true;
+      // Before the main frame has committed anything, a same-document change means history moved within
+      // the page. After it, it is the new page's own script (a router, say) and the load is still to come.
+      if (event.sameDocument && wait.loaderId === undefined && !committed) return this.#finishNavigationWait(state, wait, "loaded");
+      if (event.loaded && committed) return this.#finishNavigationWait(state, wait, "loaded");
     }
-    const result = await loaded;
-    return result === "timeout" ? "The page did not finish loading within 30 seconds." : "";
+  }
+
+  #finishNavigationWait(state, wait, outcome) {
+    clearTimeout(wait.timer);
+    state.navigationWaits.delete(wait);
+    wait.finish(outcome);
+  }
+
+  // startNavigation sends the navigation command and returns its result. Page.navigate answers
+  // with a loader id when it starts a new document, and without one when it only changes the
+  // address within the current document (a #fragment), which needs no waiting.
+  async #navigateAndWait(tabId, startNavigation, { newDocument = false } = {}) {
+    const state = this.#state(tabId);
+    const wait = { events: [], loaderId: undefined, awaitingLoaderId: newDocument, timer: null, finish: null };
+    const finished = new Promise((resolve) => {
+      wait.finish = resolve;
+    });
+    wait.timer = setTimeout(() => this.#finishNavigationWait(state, wait, "timeout"), this.#loadTimeoutMs);
+    state.navigationWaits.add(wait);
+    try {
+      const outcome = await startNavigation();
+      if (outcome?.errorText) throw new Error(`Navigation failed: ${outcome.errorText}`);
+      if (newDocument) {
+        if (!outcome?.loaderId) return "";
+        wait.loaderId = outcome.loaderId;
+        wait.awaitingLoaderId = false;
+        this.#checkNavigationWait(state, wait);
+      }
+      return (await finished) === "timeout" ? `The page did not finish loading within ${this.#loadTimeoutMs / 1000} seconds.` : "";
+    } finally {
+      clearTimeout(wait.timer);
+      state.navigationWaits.delete(wait);
+    }
   }
 
   // Gives a click or key press time to start a navigation, then waits for it to finish.
@@ -285,16 +396,49 @@ export class Browser {
     return this.#broker.request("tabs.list");
   }
 
+  listProfiles() {
+    return this.#broker.listProfiles();
+  }
+
+  // Switches this agent to the profile that text names (see pickHost). Tab ids belong to one
+  // profile, so the agent has to be done with its tabs there: close them, or pass releaseTabs to
+  // let go of them, which leaves them open for the user.
+  async useProfile(text, { releaseTabs = false } = {}) {
+    const target = await this.#broker.resolveHost(text);
+    const current = this.#broker.host;
+    if (current?.socketPath === target.socketPath) return { host: target, switched: false, released: 0 };
+    const released = this.#owned.size;
+    if (released > 0 && !releaseTabs) {
+      throw new Error(
+        `You still control ${released} tab(s) in ${describeHost(current)} (tab ids ${[...this.#owned].join(", ")}). Close them with tab_close first, or switch with releaseTabs: true to let go of them. They stay open for the user.`,
+      );
+    }
+    await this.#broker.switchTo(target);
+    // Connecting now reports a host that has just gone away here, not on the next tool call.
+    await this.#broker.request("ping");
+    return { host: target, switched: true, released };
+  }
+
   // color repaints the group when it already exists. defaultColor only colours a new group.
   async openTab({ url, group, color, defaultColor }) {
     const { tabId } = await this.#broker.request("tabs.open", { url, group, color, defaultColor });
-    await this.#ready(tabId);
-    if (url && url !== "about:blank") await this.#waitForDocument(tabId, { leaveBlank: true });
-    return this.#summary(tabId, `Opened tab ${tabId} in the background, in the tab group "${group}".`);
+    this.#owned.add(tabId);
+    try {
+      await this.#ready(tabId);
+      const note = url && url !== "about:blank" ? await this.#waitForDocument(tabId, { leaveBlank: true }) : "";
+      return await this.#summary(tabId, `Opened tab ${tabId} in the background, in the tab group "${group}".${note ? ` ${note}` : ""}`);
+    } catch (error) {
+      // The tab exists, so the agent needs its id to carry on or to close it.
+      throw new Error(`Opened tab ${tabId} in the background, in the tab group "${group}", but then: ${error.message} The tab is still open. Use tab_close if you do not need it.`);
+    }
   }
 
   async claimTab(tabId) {
     await this.#broker.request("tabs.claim", { tabId });
+    // Claiming is how the user lets the agent carry on after stopping it, so start afresh.
+    this.#stopped.delete(tabId);
+    this.#tabs.delete(tabId);
+    this.#owned.add(tabId);
     await this.#ready(tabId);
     return this.#summary(tabId, `You now control tab ${tabId}. It stays in its current group and position.`);
   }
@@ -302,6 +446,7 @@ export class Browser {
   async closeTab(tabId) {
     await this.#broker.request("tabs.close", { tabId });
     this.#tabs.delete(tabId);
+    this.#owned.delete(tabId);
     return `Closed tab ${tabId}.`;
   }
 
@@ -309,7 +454,7 @@ export class Browser {
     await this.#ready(tabId);
     let note;
     if (url) {
-      note = await this.#navigateAndWait(tabId, () => this.cdp(tabId, "Page.navigate", { url }));
+      note = await this.#navigateAndWait(tabId, () => this.cdp(tabId, "Page.navigate", { url }), { newDocument: true });
     } else if (action === "reload") {
       note = await this.#navigateAndWait(tabId, () => this.cdp(tabId, "Page.reload"));
     } else {
@@ -323,8 +468,12 @@ export class Browser {
 
   async snapshot(tabId) {
     await this.#ready(tabId);
-    const { text } = await this.#runInPage(tabId, snapshotPage, { maxLength: SNAPSHOT_MAX_LENGTH });
-    return text;
+    const { text, truncated } = await this.#runInPage(tabId, snapshotPage, { maxLength: SNAPSHOT_MAX_LENGTH });
+    const state = this.#state(tabId);
+    state.snapshotTaken = true;
+    state.refsLostByReattach = false;
+    if (!truncated) return text;
+    return `${text}\n[Snapshot truncated at ${SNAPSHOT_MAX_LENGTH} characters. ${this.#hints.evaluate ? "Scroll or use evaluate to read the rest." : "Scroll to read the rest."}]`;
   }
 
   async #mouseAt(tabId, ref, events) {
@@ -384,7 +533,7 @@ export class Browser {
   async scroll(tabId, { ref, pages = 1 }) {
     await this.#ready(tabId);
     if (ref) {
-      await this.#runInPage(tabId, locateElement, { ref });
+      await this.#runInPage(tabId, revealElement, { ref });
       return `Scrolled ${ref} into view.`;
     }
     const { viewportHeight } = await this.#runInPage(tabId, scrollPage, { pixels: 0 });
@@ -392,13 +541,17 @@ export class Browser {
     return `Scrolled to ${position.scrollY} of ${position.pageHeight} pixels (viewport ${position.viewportHeight}).`;
   }
 
-  async screenshot(tabId, { fullPage = false, format = "png" }) {
+  // A full page screenshot is a jpeg unless png is asked for, because a long page is far smaller as a jpeg.
+  async screenshot(tabId, { fullPage = false, format = fullPage ? "jpeg" : "png" }) {
     await this.#ready(tabId);
     const options = { format, captureBeyondViewport: fullPage };
     if (format === "jpeg") options.quality = 80;
     if (fullPage) {
       const { cssContentSize } = await this.cdp(tabId, "Page.getLayoutMetrics");
-      options.clip = { x: 0, y: 0, width: cssContentSize.width, height: cssContentSize.height, scale: 1 };
+      const { ratio } = await this.#runInPage(tabId, deviceScale);
+      const longestSide = Math.max(cssContentSize.width, cssContentSize.height) * ratio;
+      const scale = Math.min(1, MAX_SCREENSHOT_SIDE / longestSide);
+      options.clip = { x: 0, y: 0, width: cssContentSize.width, height: cssContentSize.height, scale };
     }
     const { data } = await this.cdp(tabId, "Page.captureScreenshot", options, 20_000);
     return { data, mimeType: `image/${format}` };
@@ -418,14 +571,15 @@ export class Browser {
     }
     const { result } = response;
     if (result.type === "undefined") return "undefined";
-    return result.value !== undefined ? JSON.stringify(result.value, null, 2) : result.description ?? result.type;
+    const text = result.value !== undefined ? JSON.stringify(result.value, null, 2) : (result.description ?? result.type);
+    return text.length > RESULT_LIMIT ? `${text.slice(0, RESULT_LIMIT)}\n[The result was ${text.length} characters, and is cut at ${RESULT_LIMIT}. Return less, for example a slice, a count or only the fields you need.]` : text;
   }
 
   async consoleMessages(tabId, { clear = false }) {
     const state = await this.#ready(tabId, { allowDialog: true });
     const lines = state.consoleMessages.map((message) => `[${message.level}] ${message.text}${message.location ? ` (${message.location})` : ""}`);
     if (clear) state.consoleMessages = [];
-    return lines.length ? lines.join("\n") : "No console messages since the agent attached to this tab.";
+    return lines.length ? limitLines(lines, RESULT_LIMIT, "messages") : "No console messages since the agent attached to this tab.";
   }
 
   async networkRequests(tabId, { filter, clear = false }) {
@@ -434,7 +588,7 @@ export class Browser {
       .filter((request) => !filter || request.url.includes(filter))
       .map((request) => `${request.method} ${request.status} ${request.url}${request.type ? ` (${request.type})` : ""}`);
     if (clear) state.networkRequests.clear();
-    return lines.length ? lines.join("\n") : "No matching network requests since the agent attached to this tab.";
+    return lines.length ? limitLines(lines, RESULT_LIMIT, "requests") : "No matching network requests since the agent attached to this tab.";
   }
 
   async waitFor(tabId, { text, textGone, seconds }) {
@@ -445,9 +599,9 @@ export class Browser {
     }
     const deadline = Date.now() + 15_000;
     while (Date.now() < deadline) {
-      const pageText = await this.#runInPage(tabId, readPageText);
-      if (text && pageText.includes(text)) return `"${text}" is on the page.`;
-      if (textGone && !pageText.includes(textGone)) return `"${textGone}" is no longer on the page.`;
+      const { hasText, hasTextGone } = await this.#runInPage(tabId, pageHasText, { text, textGone });
+      if (text && hasText) return `"${text}" is on the page.`;
+      if (textGone && !hasTextGone) return `"${textGone}" is no longer on the page.`;
       await sleep(300);
     }
     throw new Error(`Timed out after 15 seconds waiting for ${text ? `"${text}" to appear` : `"${textGone}" to disappear`}.`);
@@ -457,7 +611,14 @@ export class Browser {
     const state = await this.#ready(tabId, { allowDialog: true });
     if (!state.dialog) return "No dialog is open.";
     const { type, message } = state.dialog;
-    await this.cdp(tabId, "Page.handleJavaScriptDialog", { accept, promptText });
+    try {
+      await this.cdp(tabId, "Page.handleJavaScriptDialog", { accept, promptText });
+    } catch (error) {
+      // The page closed it first, or the debugger missed the closing event.
+      if (!/no dialog/i.test(error.message)) throw error;
+      state.dialog = null;
+      return "No dialog is open.";
+    }
     state.dialog = null;
     return `${accept ? "Accepted" : "Dismissed"} the JavaScript ${type} "${message}".`;
   }

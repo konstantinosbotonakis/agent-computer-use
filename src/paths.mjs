@@ -17,8 +17,22 @@ export function brokerSocketPath(stateDir, platform = process.platform) {
   return String.raw`\\.\pipe\agent-computer-use-` + hash;
 }
 
+// Each native host listens on its own socket, named after its process id, because Chrome starts
+// one host per profile. Agents find the hosts by listing HOSTS_DIR. BROKER_SOCKET is where earlier
+// versions of the host listened.
+export const HOSTS_DIR = path.join(STATE_DIR, "hosts");
 export const BROKER_SOCKET = brokerSocketPath(STATE_DIR);
 export const HOST_LAUNCHER = path.join(STATE_DIR, process.platform === "win32" ? "native-host.cmd" : "native-host.sh");
+
+// Where the host with this process id listens: hosts/<pid>.sock, or on Windows a named pipe made
+// from the broker's pipe name and the process id. A pipe is not a file, so on Windows the host
+// also leaves hosts/<pid>.pipe, an empty marker that tells agents the pipe exists. They derive the
+// pipe's name from the marker's name, so what the file holds is never used to choose where to connect.
+export function hostSocketPath(stateDir, pid, platform = process.platform) {
+  if (platform !== "win32") return path.join(stateDir, "hosts", `${pid}.sock`);
+  return `${brokerSocketPath(stateDir, platform)}-${pid}`;
+}
+
 // install copies the host and the extension here, so they keep working after npx clears its
 // cache or the package moves.
 export const INSTALLED_HOST_DIR = path.join(STATE_DIR, "host");
@@ -37,6 +51,64 @@ const VERSIONED_NODE_FOLDERS = [
   /[\\/]mise[\\/]installs[\\/]/,
   /[\\/]\.volta[\\/]tools[\\/]/,
 ];
+
+// The folder each Chromium-based browser keeps its profiles in, for the browsers that are installed.
+// On macOS and Linux install registers the native host in each, and the profile names are read from
+// them. On Windows install registers the host in the registry, and only the profile names come from
+// these folders, which are under %LOCALAPPDATA%.
+export function browserDataDirectories({
+  home = os.homedir(),
+  platform = process.platform,
+  localAppData = process.env.LOCALAPPDATA,
+} = {}) {
+  const [root, directories] =
+    platform === "win32"
+      ? [
+          localAppData ?? path.join(home, "AppData", "Local"),
+          [
+            "Google/Chrome/User Data",
+            "Google/Chrome Beta/User Data",
+            "Google/Chrome SxS/User Data",
+            "Chromium/User Data",
+            "BraveSoftware/Brave-Browser/User Data",
+            "Microsoft/Edge/User Data",
+          ],
+        ]
+      : platform === "darwin"
+        ? [
+            home,
+            [
+              "Library/Application Support/Google/Chrome",
+              "Library/Application Support/Google/Chrome Beta",
+              "Library/Application Support/Google/Chrome Canary",
+              "Library/Application Support/Chromium",
+              "Library/Application Support/BraveSoftware/Brave-Browser",
+              "Library/Application Support/Microsoft Edge",
+            ],
+          ]
+        : [home, [".config/google-chrome", ".config/google-chrome-beta", ".config/chromium", ".config/BraveSoftware/Brave-Browser", ".config/microsoft-edge"]];
+  return directories.map((directory) => path.join(root, directory)).filter((directory) => fs.existsSync(directory));
+}
+
+// Quotes text for /bin/sh. Inside single quotes nothing is special except the quote itself.
+export function shellQuote(text) {
+  return `'${text.replaceAll("'", `'\\''`)}'`;
+}
+
+// The script Chrome runs to start the host. Chrome does not pass the environment install ran in
+// on, so a folder chosen with AGENT_COMPUTER_USE_HOME is written into the launcher, and the host
+// then uses the same folder as the agents do.
+export function launcherScript({ nodePath, hostScript, home = "", platform = process.platform }) {
+  if (platform === "win32") {
+    // A batch file reads %...% as a variable, so a percent sign in a path is doubled. Quoting the
+    // whole assignment keeps & and ^ in the folder name from meaning anything to cmd.
+    const cmdText = (text) => text.replaceAll("%", "%%");
+    const set = home ? `set "AGENT_COMPUTER_USE_HOME=${cmdText(home)}"\r\n` : "";
+    return `@echo off\r\n${set}"${cmdText(nodePath)}" "${cmdText(hostScript)}" %*\r\n`;
+  }
+  const exported = home ? `export AGENT_COMPUTER_USE_HOME=${shellQuote(home)}\n` : "";
+  return `#!/bin/sh\n${exported}exec ${shellQuote(nodePath)} ${shellQuote(hostScript)}\n`;
+}
 
 function realPath(file) {
   try {

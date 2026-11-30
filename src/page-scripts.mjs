@@ -32,23 +32,93 @@ export function snapshotPage({ maxLength }) {
     const collapsed = (text ?? "").replace(/\s+/g, " ").trim();
     return collapsed.length > limit ? collapsed.slice(0, limit) + "…" : collapsed;
   };
-  const quote = (text) => '"' + text.replace(/"/g, '\\"') + '"';
+  // Page text goes between quotes, with the backslashes and quotes in it escaped, so it cannot end
+  // the quote and pass for a line or a [ref] of the outline.
+  const quote = (text) => '"' + text.replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"';
   const indent = (depth) => "  ".repeat(depth);
+
+  // Every line of the outline is counted as it is made, and the walk stops once there is no room
+  // for more, so a huge page is not described in full only to be cut off.
+  let used = 0;
+  let truncated = false;
+  const spend = (line) => {
+    used += line.length + 1;
+    return line;
+  };
+  const full = () => {
+    if (used >= maxLength) truncated = true;
+    return truncated;
+  };
 
   function styleOf(element) {
     return element.ownerDocument.defaultView.getComputedStyle(element);
   }
 
+  // Pages make a control invisible on purpose to draw their own over it (a custom checkbox, a file
+  // button), and it is still the control to use. A control is never left out for being transparent
+  // or having no size, though the text inside one still counts as hidden when it is transparent.
+  // Only things an agent can act on count. An element that merely has a role (an image, an alert)
+  // is not a control, so a page cannot keep its text in view by giving it a role.
+  function isControl(element) {
+    return ACTIONABLE_ROLES.has(roleOf(element));
+  }
+
+  function isTransparent(element) {
+    return parseFloat(styleOf(element).opacity) === 0;
+  }
+
   function isHidden(element) {
     if (element.hidden || element.getAttribute("aria-hidden") === "true") return true;
     const style = styleOf(element);
-    return style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse";
+    if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse") return true;
+    if (isControl(element)) return false;
+    if (parseFloat(style.opacity) === 0) return true;
+    // A box with no size clips away what is inside it, if it clips at all.
+    const page = element === element.ownerDocument.body || element === element.ownerDocument.documentElement;
+    if (!page && style.overflow !== "visible") {
+      const rect = element.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) return true;
+    }
+    return false;
+  }
+
+  // Text that nobody can see (no size, or left of or above the page where it cannot be scrolled to)
+  // is a way to slip instructions to an agent, so the outline leaves it out. The rectangles are
+  // relative to the window, so the scroll position is added to say where the text is on the page.
+  function textIsVisible(node) {
+    const view = node.ownerDocument.defaultView;
+    const range = node.ownerDocument.createRange();
+    range.selectNodeContents(node);
+    for (const rect of range.getClientRects()) {
+      if (rect.width > 0 && rect.height > 0 && rect.right + view.scrollX > 0 && rect.bottom + view.scrollY > 0) return true;
+    }
+    return false;
+  }
+
+  // What an element shows, like innerText but without hidden elements and invisible text.
+  function textOf(element) {
+    const parts = [];
+    const walk = (node) => {
+      if (node.nodeType === Node.TEXT_NODE) {
+        if (textIsVisible(node)) parts.push(node.textContent);
+        return;
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE || SKIPPED_TAGS.has(node.tagName) || isHidden(node) || isTransparent(node)) return;
+      // Blocks and line breaks separate words, as they do in innerText.
+      const separate = node.tagName === "BR" || !styleOf(node).display.startsWith("inline");
+      if (separate) parts.push(" ");
+      for (const child of childNodesOf(node)) walk(child);
+      if (separate) parts.push(" ");
+    };
+    walk(element);
+    return parts.join("");
   }
 
   function roleOf(element) {
     const explicit = element.getAttribute("role")?.trim().split(/\s+/)[0];
     if (explicit === "presentation" || explicit === "none") return null;
-    if (explicit) return explicit;
+    // A role is a plain word. Anything else the page wrote there is not used.
+    if (explicit && /^[a-z][a-z0-9-]*$/i.test(explicit)) return explicit;
     const tag = element.tagName;
     if (tag === "A") return element.hasAttribute("href") ? "link" : null;
     if (/^H[1-6]$/.test(tag)) return "heading";
@@ -75,12 +145,12 @@ export function snapshotPage({ maxLength }) {
         .join(" ");
       if (clean(text, 120)) return clean(text, 120);
     }
-    if (element.labels?.length) return clean([...element.labels].map((label) => label.innerText).join(" "), 120);
+    if (element.labels?.length) return clean([...element.labels].map(textOf).join(" "), 120);
     if (role === "img") return clean(element.getAttribute("alt") ?? element.getAttribute("aria-label"), 120);
     if (["textbox", "searchbox", "combobox", "spinbutton", "listbox"].includes(role)) {
       return clean(element.getAttribute("placeholder") ?? element.getAttribute("title"), 120);
     }
-    const text = clean(element.innerText ?? element.textContent, 120);
+    const text = clean(textOf(element), 120);
     if (text) return text;
     const imageAlt = element.querySelector?.("img[alt]")?.getAttribute("alt");
     return clean(imageAlt ?? element.getAttribute("title"), 120);
@@ -91,7 +161,7 @@ export function snapshotPage({ maxLength }) {
     const name = nameOf(element, role);
     if (name) line += " " + quote(name);
     const attributes = [];
-    if (role === "heading") attributes.push("level=" + (element.getAttribute("aria-level") ?? element.tagName.slice(1)));
+    if (role === "heading") attributes.push("level=" + (Number.parseInt(element.getAttribute("aria-level"), 10) || (/^H[1-6]$/.test(element.tagName) ? element.tagName.slice(1) : 2)));
     if (element.checked === true || element.getAttribute("aria-checked") === "true") attributes.push("checked");
     if (element.selected === true || element.getAttribute("aria-selected") === "true") attributes.push("selected");
     if (element.disabled === true || element.getAttribute("aria-disabled") === "true") attributes.push("disabled");
@@ -103,7 +173,7 @@ export function snapshotPage({ maxLength }) {
     } else if (["textbox", "searchbox", "spinbutton", "combobox", "slider"].includes(role) && "value" in element && element.value) {
       attributes.push("value=" + quote(element.type === "password" ? "••••" : clean(element.value, 80)));
     }
-    if (role === "link" && element.href) attributes.push("url=" + clean(element.href, 120));
+    if (role === "link" && element.href) attributes.push("url=" + quote(clean(element.href, 120)));
     if (element === element.ownerDocument.activeElement) attributes.push("focused");
     if (withRef) {
       const ref = "e" + (refs.size + 1);
@@ -132,47 +202,48 @@ export function snapshotPage({ maxLength }) {
   // Returns { lines, plain }. A plain subtree has no roles or controls worth listing, so its
   // parent shows it as text.
   function visit(element, depth) {
-    if (SKIPPED_TAGS.has(element.tagName) || isHidden(element)) return { lines: [], plain: true, empty: true };
+    if (SKIPPED_TAGS.has(element.tagName) || isHidden(element) || full()) return { lines: [], plain: true, empty: true };
     const role = roleOf(element);
     const clickable = isClickable(element, role);
     if ((role && LEAF_ROLES.has(role)) || (clickable && !role)) {
-      return { lines: [indent(depth) + describe(element, role ?? "clickable", clickable)], plain: false };
+      return { lines: [spend(indent(depth) + describe(element, role ?? "clickable", clickable))], plain: false };
     }
     if (role === "iframe") {
       let frameDocument = null;
       try {
         frameDocument = element.contentDocument;
       } catch {}
-      const header = indent(depth) + "- iframe" + (element.title ? " " + quote(clean(element.title, 80)) : "");
+      const header = spend(indent(depth) + "- iframe" + (element.title ? " " + quote(clean(element.title, 80)) : ""));
       if (!frameDocument?.body) return { lines: [header + " (cross-origin, not included)"], plain: false };
       const inner = visit(frameDocument.body, depth + 1);
-      const innerText = clean(frameDocument.body.innerText, 300);
-      return { lines: [header, ...(inner.plain ? (innerText ? [indent(depth + 1) + "- text: " + innerText] : []) : inner.lines)], plain: false };
+      const innerText = clean(textOf(frameDocument.body), 300);
+      return { lines: [header, ...(inner.plain ? (innerText ? [spend(indent(depth + 1) + "- text: " + quote(innerText))] : []) : inner.lines)], plain: false };
     }
 
     const childDepth = role ? depth + 1 : depth;
     const children = [];
     for (const node of childNodesOf(element)) {
-      if (node.nodeType === Node.TEXT_NODE) children.push({ plain: true, text: node.textContent });
+      if (full()) break;
+      if (node.nodeType === Node.TEXT_NODE) children.push(textIsVisible(node) ? { plain: true, text: node.textContent } : { plain: true, empty: true });
       else if (node.nodeType === Node.ELEMENT_NODE) children.push({ ...visit(node, childDepth), element: node });
     }
 
     if (children.every((child) => child.plain)) {
       if (!role) return { lines: [], plain: true };
-      const text = clean(element.innerText ?? element.textContent, 300);
-      return { lines: [indent(depth) + "- " + role + (text ? ": " + text : "")], plain: false };
+      const text = clean(textOf(element), 300);
+      return { lines: [spend(indent(depth) + "- " + role + (text ? ": " + quote(text) : ""))], plain: false };
     }
 
-    const lines = role ? [indent(depth) + "- " + role] : [];
+    const lines = role ? [spend(indent(depth) + "- " + role)] : [];
     let plainRun = [];
     const flushPlainRun = () => {
       const text = clean(plainRun.join(" "), 300);
-      if (text) lines.push(indent(childDepth) + "- text: " + text);
+      if (text) lines.push(spend(indent(childDepth) + "- text: " + quote(text)));
       plainRun = [];
     };
     for (const child of children) {
       if (child.plain) {
-        if (!child.empty) plainRun.push(child.element ? child.element.innerText ?? child.element.textContent : child.text);
+        if (!child.empty) plainRun.push(child.element ? textOf(child.element) : child.text);
         continue;
       }
       flushPlainRun();
@@ -187,13 +258,16 @@ export function snapshotPage({ maxLength }) {
   let lines = [];
   if (body) {
     const result = visit(body, 0);
-    lines = result.plain ? ["- text: " + clean(body.innerText, 2000)] : result.lines;
+    lines = result.plain ? ["- text: " + quote(clean(textOf(body), 2000))] : result.lines;
   }
   let text = header.concat(lines).join("\n");
-  if (text.length > maxLength) {
-    text = text.slice(0, maxLength) + "\n[Snapshot truncated at " + maxLength + " characters. Scroll or use evaluate to read the rest.]";
+  const wasCut = truncated || text.length > maxLength;
+  if (wasCut) {
+    // Cut between lines, so no line is left half written. The caller adds the note that it was cut.
+    const cut = text.length > maxLength ? text.lastIndexOf("\n", maxLength) : text.length;
+    text = text.slice(0, cut > 0 ? cut : maxLength);
   }
-  return { text, refCount: refs.size };
+  return { text, refCount: refs.size, truncated: wasCut };
 }
 
 export function locateElement({ ref }) {
@@ -231,6 +305,17 @@ export function locateElement({ ref }) {
     frameWindow = frameWindow.parent;
   }
   return { x, y };
+}
+
+// Scrolls an element to the middle of the view. Unlike locateElement it does not mind that something
+// covers it afterwards, or that it has no size, because scrolling there is all that was asked for.
+export function revealElement({ ref }) {
+  const element = globalThis.__agentComputerUseRefs?.get(ref);
+  if (!element || !element.isConnected) {
+    return { error: "Element " + ref + " is not on the page any more. Take a new snapshot." };
+  }
+  element.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+  return { revealed: true };
 }
 
 export function focusElement({ ref, clear }) {
@@ -277,13 +362,19 @@ export function selectOptions({ ref, values }) {
   return { selected: chosen };
 }
 
-export function readPageText() {
-  return document.body?.innerText ?? "";
+// Whether the page shows each text, checked here so the page's text does not travel to the agent.
+export function pageHasText({ text, textGone }) {
+  const pageText = document.body?.innerText ?? "";
+  return { hasText: Boolean(text) && pageText.includes(text), hasTextGone: Boolean(textGone) && pageText.includes(textGone) };
 }
 
 export function scrollPage({ pixels }) {
   window.scrollBy(0, pixels);
   return { scrollY: Math.round(window.scrollY), pageHeight: document.documentElement.scrollHeight, viewportHeight: window.innerHeight };
+}
+
+export function deviceScale() {
+  return { ratio: window.devicePixelRatio || 1 };
 }
 
 export function describePage() {
