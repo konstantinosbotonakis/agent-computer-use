@@ -68,3 +68,12 @@ test("install from a copy of the project writes to the fake registry through the
   assert.notEqual(unguarded.status, 0);
   assert.match(unguarded.stderr, /Refusing to run reg\.exe while ACU_TEST_REGISTRY is set/);
 });
+
+test("on Windows, install looks in AppData\\Local of the user's folder when LOCALAPPDATA is not set", (t) => {
+  const { env, keys } = windowsHome(t, { localAppData: false });
+  assert.equal(Object.keys(env).some((name) => name.toUpperCase() === "LOCALAPPDATA"), false);
+
+  const stdout = execFileSync(process.execPath, ["--import", PRETEND_WINDOWS, "--import", FAKE_REGISTRY, path.join(PROJECT, "bin", "agent-computer-use.mjs"), "install"], { env, encoding: "utf8" });
+  assert.match(stdout, /Registered the native host for Chrome/);
+  assert.deepEqual(Object.keys(keys()), [CHROME_KEY]);
+});
