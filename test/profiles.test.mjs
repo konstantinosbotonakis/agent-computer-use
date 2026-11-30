@@ -26,7 +26,8 @@ async function startProfile(stateDir, info) {
       else if (result) host.stdin.write(encodeMessage({ agent, id, result }));
     }),
   );
-  const socket = path.join(stateDir, "hosts", `${host.pid}.sock`);
+  // What an agent finds the host by: its socket, or on Windows the marker it leaves for its pipe.
+  const socket = path.join(stateDir, "hosts", `${host.pid}.${process.platform === "win32" ? "pipe" : "sock"}`);
   for (let attempt = 0; attempt < 100 && !fs.existsSync(socket); attempt++) await new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal(fs.existsSync(socket), true, "the host made its socket");
   return { host, socket };

@@ -119,7 +119,7 @@ You can have the extension in more than one Chrome profile, and in more than one
 
 An older version of the extension does not report its profile. It still works, but it counts as never used, so another profile wins.
 
-After upgrading, restart the MCP servers of your agents (start a new session). One that was started before the upgrade only looks at the old `broker.sock`, which the new host no longer makes, so it cannot see the per-profile sockets.
+After upgrading, restart the MCP servers of your agents (start a new session). One that was started before the upgrade only looks at the old `broker.sock` (on Windows, the old single named pipe), which the new host no longer makes, so it cannot see the per-profile sockets and pipes.
 
 ## Settings
 
@@ -192,7 +192,7 @@ macOS grants Accessibility and Screen Recording to the app that starts the agent
 
 - Only this extension can start the native host: its manifest lists the extension's ID in `allowed_origins`.
 - The sockets live in `~/.agent-computer-use/hosts`, a folder with mode `700`, and have mode `600`, so only processes running as your user can connect. Any such process can use the tools, which is the same trust level as your user account.
-- On Windows each host's named pipe keeps Windows' default access rules: full access for your account, administrators and SYSTEM, and read-only access for everyone else. Read-only access is not enough to send commands, so other standard accounts cannot use the tools, but administrators can. Pipe names are shared by the whole machine, and another account that knows your user name and folder could create a pipe first. A host that cannot create its pipe exits without leaving a marker, and an agent only connects to the pipe that a marker in your own folder names by process id.
+- On Windows each host's named pipe keeps Windows' default access rules: full access for your account, administrators and SYSTEM, and read-only access for everyone else. Read-only access is not enough to send commands, so other standard accounts cannot use the tools, but administrators can. Pipe names are shared by the whole machine, and another account that knows your user name and folder could create a pipe first. Agents only connect to the pipe whose name they work out from a marker file in your own `hosts` folder, and never to a name that a file holds.
 - An agent can only send commands to tabs it opened or claimed. `tab_claim` accepts any tab id, so tell your agents to claim a tab only when you ask. To take the tool away altogether, set `AGENT_COMPUTER_USE_ALLOW_CLAIM=0` (or `false`) in the MCP server's `env`. An agent that a web page has tricked then has no way to grab your signed-in tabs. It is on by default so existing setups keep working.
 - `AGENT_COMPUTER_USE_ALLOW_EVALUATE=0` (or `false`) leaves out the `evaluate` tool, so agents cannot run their own JavaScript in the pages of sites you are signed in to, where it could read or change your accounts. `tab_open` and `navigate` then also refuse `javascript:` addresses.
 - Agents can move between the profiles that have the extension, with `profile_use`, so pointing an agent at one profile with `AGENT_COMPUTER_USE_PROFILE` only sets where it starts. Set `AGENT_COMPUTER_USE_ALLOW_PROFILE_SWITCH=0` (or `false`) to leave out `profile_use` and the `profile` option of `tab_open`, and the agent stays where you put it. `profiles_list` then shows only that profile, so the agent does not learn about the others.
@@ -238,7 +238,7 @@ node bin/agent-computer-use.mjs install
 
 Running `install` from a checkout prints MCP settings that point at the checkout. While developing, load the extension unpacked from the repository's `extension` folder so a reload picks up your changes.
 
-- The [test workflow](.github/workflows/test.yml) runs `npm test` on Linux, macOS and Windows for every pull request. On Windows the install test replaces `reg.exe` with a fake (`test/fixtures/fake-registry.mjs`), so it never writes to the real registry.
+- The [test workflow](.github/workflows/test.yml) runs `npm test` on Linux, macOS and Windows for every pull request. On Windows the install test replaces `reg.exe` with a fake (`test/fixtures/fake-registry.mjs`), so it never writes to the real registry. Windows has no socket files, so the tests that stand fake hosts on them are skipped there, while the host tests run real hosts on named pipes. `test/fixtures/pretend-windows.mjs` makes a process on another system take the Windows branches, for tests that need to.
 - `npm run package:store` builds the Chrome Web Store upload in `dist/`.
 - To release, set the same version in `package.json`, `package-lock.json` and `extension/manifest.json` (`npm version <x.y.z> --no-git-tag-version` updates the first two), push to `main`, then publish a GitHub release tagged `v<x.y.z>` from `main`. The [publish workflow](.github/workflows/publish.yml) checks that the release commit is on `main` and that the versions match, runs the tests on macOS and publishes to npm through trusted publishing. Its actions are pinned to commit SHAs, so updating them is a deliberate change.
 - `node scripts/render-store-images.mjs` renders the store screenshots and promo tile in `store/images` from the HTML in `store/`.

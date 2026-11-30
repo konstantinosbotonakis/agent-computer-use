@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { installEnvironment } from "./install-environment.mjs";
 
 const PROJECT = fileURLToPath(new URL("..", import.meta.url));
 
@@ -16,11 +17,10 @@ function projectCopy(t) {
   fs.mkdirSync(project);
   for (const entry of ["bin", "src", "extension", "package.json"]) fs.cpSync(path.join(PROJECT, entry), path.join(project, entry), { recursive: true });
   const home = path.join(root, "home");
-  fs.mkdirSync(path.join(home, process.platform === "darwin" ? "Library/Application Support/Google/Chrome" : ".config/google-chrome"), { recursive: true });
-  const stateDir = path.join(home, ".agent-computer-use");
-  const env = { ...process.env, HOME: home, AGENT_COMPUTER_USE_HOME: stateDir };
+  const { env, nodeArgs } = installEnvironment(home);
+  const stateDir = env.AGENT_COMPUTER_USE_HOME;
   const install = () => {
-    execFileSync(process.execPath, [path.join(project, "bin", "agent-computer-use.mjs"), "install"], { env });
+    execFileSync(process.execPath, nodeArgs(path.join(project, "bin", "agent-computer-use.mjs"), "install"), { env });
     return {
       extension: fs.readFileSync(path.join(stateDir, "extension", "build-id.txt"), "utf8"),
       host: fs.readFileSync(path.join(stateDir, "host", "build-id.txt"), "utf8"),

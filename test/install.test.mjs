@@ -99,7 +99,7 @@ test("on Windows, install registers the host in the registry for the installed b
   }
   assert.match(doctorOutput, /^ok {3}native host registered for 2 browser\(s\): Chrome, Edge$/m);
   assert.match(doctorOutput, /^ok {3}host launcher at /m);
-  assert.match(doctorOutput, /^FAIL extension not reachable \(ENOENT\)/m);
+  assert.match(doctorOutput, /^FAIL extension not reachable\. /m);
 
   run("uninstall");
   assert.deepEqual(readRegistry(), {});

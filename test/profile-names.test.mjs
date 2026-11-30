@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { discoverHosts, hostTitle, pickHost, withIds } from "../src/hosts.mjs";
 import { browserDataDirectories } from "../src/paths.mjs";
 import { addProfileNames, findProfileDirectory, profileInfo } from "../src/profile-names.mjs";
-import { tempState } from "./fake-hosts.mjs";
+import { tempState, unixSockets } from "./fake-hosts.mjs";
 
 const EXTENSION_ID = "abcdefghijklmnopabcdefghijklmnop";
 
@@ -91,7 +91,7 @@ test("where a token was found is remembered, so later runs do not look in every 
   const options = { userDataDirs: [chrome], cacheFile };
   assert.equal(addProfileNames([reported("t-work")], options)[0].profileName, "Work");
   assert.deepEqual(JSON.parse(fs.readFileSync(cacheFile, "utf8")), { "t-work": { userDataDir: chrome, profileDir: "Profile 1" } });
-  assert.equal(fs.statSync(cacheFile).mode & 0o777, 0o600);
+  if (process.platform !== "win32") assert.equal(fs.statSync(cacheFile).mode & 0o777, 0o600); // Windows has no file modes
 
   // The storage files go, as when Chrome compacts them, but the folder stays: the cache answers.
   fs.rmSync(path.join(chrome, "Profile 1", "Local Extension Settings", EXTENSION_ID, "000003.log"));
@@ -137,7 +137,7 @@ test("ids and matching use the name Chrome gives a profile, before the email", (
   assert.equal(pickHost(hosts, "corp.example").profileName, "Work");
 });
 
-test("discoverHosts names hosts from the browsers' own files", async (t) => {
+test("discoverHosts names hosts from the browsers' own files", unixSockets, async (t) => {
   const { make, cacheFile } = fakeBrowsers(t);
   const chrome = make("chrome", { "Profile 3": { name: "Workspace", userName: "me@corp.example", token: "t-3" } });
   const state = tempState(t);
@@ -163,12 +163,12 @@ test("browserDataDirectories lists the browsers that are installed, in the folde
     fs.mkdirSync(path.join(home, folder), { recursive: true });
   }
   assert.deepEqual(
-    browserDataDirectories({ home, platform: "darwin" }).map((directory) => path.relative(home, directory)),
+    browserDataDirectories({ home, platform: "darwin" }).map((directory) => path.relative(home, directory).replaceAll("\\", "/")),
     ["Library/Application Support/Google/Chrome Canary", "Library/Application Support/BraveSoftware/Brave-Browser", "Library/Application Support/Microsoft Edge"],
   );
   assert.deepEqual(browserDataDirectories({ home, platform: "linux" }), [], "Linux looks in other folders");
   fs.mkdirSync(path.join(home, ".config/google-chrome-beta"), { recursive: true });
-  assert.deepEqual(browserDataDirectories({ home, platform: "linux" }).map((directory) => path.relative(home, directory)), [".config/google-chrome-beta"]);
+  assert.deepEqual(browserDataDirectories({ home, platform: "linux" }).map((directory) => path.relative(home, directory).replaceAll("\\", "/")), [".config/google-chrome-beta"]);
 });
 
 test("an extension id that is not 32 letters from a to p is never made into a path", (t) => {

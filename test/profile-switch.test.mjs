@@ -3,7 +3,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { BrokerClient } from "../src/broker-client.mjs";
 import { Browser } from "../src/browser.mjs";
-import { eventually, tempState } from "./fake-hosts.mjs";
+import { eventually, tempState, unixSockets } from "./fake-hosts.mjs";
 
 // Two browsers, each with a host that answers requests. Pings from a client looking for hosts open
 // connections for a moment, so tests wait for the counts to settle.
@@ -26,7 +26,7 @@ async function twoBrowsers(t) {
 // so that part fails after the tab has been recorded as the agent's.
 const claim = (browser, tabId) => browser.claimTab(tabId).catch(() => {});
 
-test("switchTo moves the client to another host and closes the old connection", async (t) => {
+test("switchTo moves the client to another host and closes the old connection", unixSockets, async (t) => {
   const { chrome, brave, broker, whoAnswers } = await twoBrowsers(t);
   assert.equal(await whoAnswers(), "Chrome", "starts in the profile used last");
   await eventually(() => chrome.openConnections() === 1, "pings closing");
@@ -37,7 +37,7 @@ test("switchTo moves the client to another host and closes the old connection", 
   await eventually(() => brave.openConnections() === 1, "the new connection settling");
 });
 
-test("a profile chosen with switchTo that sends no token is not reconnected to when its host goes away", async (t) => {
+test("a profile chosen with switchTo that sends no token is not reconnected to when its host goes away", unixSockets, async (t) => {
   const { state, brave, broker, whoAnswers } = await twoBrowsers(t);
   await broker.switchTo(await broker.resolveHost("brave:me@example.com"));
   assert.equal(await whoAnswers(), "Brave");
@@ -51,7 +51,7 @@ test("a profile chosen with switchTo that sends no token is not reconnected to w
   await assert.rejects(broker.request("tabs.list"), /went away.*will not guess/s);
 });
 
-test("useProfile switches when the agent controls no tabs, and says nothing changed when it is already there", async (t) => {
+test("useProfile switches when the agent controls no tabs, and says nothing changed when it is already there", unixSockets, async (t) => {
   const { chrome, brave, browser, whoAnswers } = await twoBrowsers(t);
   await browser.listTabs();
 
@@ -66,7 +66,7 @@ test("useProfile switches when the agent controls no tabs, and says nothing chan
   await eventually(() => brave.openConnections() === 1, "the new connection settling");
 });
 
-test("useProfile refuses while the agent controls tabs in the current profile, and keeps it there", async (t) => {
+test("useProfile refuses while the agent controls tabs in the current profile, and keeps it there", unixSockets, async (t) => {
   const { chrome, browser, whoAnswers } = await twoBrowsers(t);
   await claim(browser, 5);
   await claim(browser, 6);
@@ -79,7 +79,7 @@ test("useProfile refuses while the agent controls tabs in the current profile, a
   assert.equal((await browser.useProfile("chrome")).switched, false);
 });
 
-test("useProfile with releaseTabs lets go of the tabs and moves", async (t) => {
+test("useProfile with releaseTabs lets go of the tabs and moves", unixSockets, async (t) => {
   const { chrome, browser, whoAnswers } = await twoBrowsers(t);
   await claim(browser, 5);
 
@@ -92,7 +92,7 @@ test("useProfile with releaseTabs lets go of the tabs and moves", async (t) => {
   assert.equal((await browser.useProfile("chrome")).switched, true);
 });
 
-test("useProfile works again once the agent has closed its tabs", async (t) => {
+test("useProfile works again once the agent has closed its tabs", unixSockets, async (t) => {
   const { browser, whoAnswers } = await twoBrowsers(t);
   await claim(browser, 5);
   await browser.closeTab(5);
@@ -100,13 +100,13 @@ test("useProfile works again once the agent has closed its tabs", async (t) => {
   assert.equal(await whoAnswers(), "Brave");
 });
 
-test("useProfile explains a profile that is not connected, and stays where it was", async (t) => {
+test("useProfile explains a profile that is not connected, and stays where it was", unixSockets, async (t) => {
   const { browser, whoAnswers } = await twoBrowsers(t);
   await assert.rejects(browser.useProfile("firefox"), /No connected browser profile matches "firefox".*me@example\.com in Chrome.*me@example\.com in Brave.*profile_use/s);
   assert.equal(await whoAnswers(), "Chrome");
 });
 
-test("switchTo waits for a connection that is being made, so it does not end up on the old host", async (t) => {
+test("switchTo waits for a connection that is being made, so it does not end up on the old host", unixSockets, async (t) => {
   const { chrome, brave, broker, whoAnswers } = await twoBrowsers(t);
   const first = broker.request("tabs.list").catch((error) => error); // starts connecting to Chrome
   const moving = broker.switchTo(await broker.resolveHost("brave"));
@@ -130,7 +130,7 @@ async function twoTokenlessHosts(t) {
   return { state, one, two, broker, browser: new Browser(broker), answeredBy };
 }
 
-test("profile_use between hosts that look alike really moves to the one chosen", async (t) => {
+test("profile_use between hosts that look alike really moves to the one chosen", unixSockets, async (t) => {
   const { one, broker, browser, answeredBy } = await twoTokenlessHosts(t);
   assert.equal(await answeredBy(), "host one", "the newest, to begin with");
   const [first, second] = await broker.listProfiles();
@@ -149,7 +149,7 @@ test("profile_use between hosts that look alike really moves to the one chosen",
   assert.equal(await answeredBy(), "host one");
 });
 
-test("when the host it was on goes, a client does not take a host that looks like it, even on the same socket", async (t) => {
+test("when the host it was on goes, a client does not take a host that looks like it, even on the same socket", unixSockets, async (t) => {
   const { state, one, two, broker, answeredBy } = await twoTokenlessHosts(t);
   assert.equal(await answeredBy(), "host one");
   const closed = new Promise((resolve) => broker.onEvent(({ event }) => event === "bridge.closed" && resolve()));
@@ -172,7 +172,7 @@ test("when the host it was on goes, a client does not take a host that looks lik
   assert.equal(await answeredBy(), "host two");
 });
 
-test("a lookalike that starts after the client was pinned is never taken over from it", async (t) => {
+test("a lookalike that starts after the client was pinned is never taken over from it", unixSockets, async (t) => {
   const state = tempState(t);
   const same = { version: "t", profile: "", browser: "" }; // what an old extension's ping comes to
   const a = await state.listen(path.join(state.hostsDir, "1.sock"), { ...same, answeredBy: "host A" });
@@ -190,7 +190,7 @@ test("a lookalike that starts after the client was pinned is never taken over fr
   assert.equal((await broker.listProfiles()).some((host) => host.inUse), false);
 });
 
-test("a single host without a token that restarts is not reconnected to either, because it cannot be told from another", async (t) => {
+test("a single host without a token that restarts is not reconnected to either, because it cannot be told from another", unixSockets, async (t) => {
   const state = tempState(t);
   const info = { version: "t", profile: "me@example.com", browser: "Chrome", answeredBy: "before" };
   const first = await state.listen(path.join(state.hostsDir, "1.sock"), info);
@@ -204,7 +204,7 @@ test("a single host without a token that restarts is not reconnected to either, 
   await assert.rejects(broker.request("tabs.list"), /went away.*Reload the extension/s);
 });
 
-test("with switching turned off, the error for a profile that is not connected lists nothing and names no tool", async (t) => {
+test("with switching turned off, the error for a profile that is not connected lists nothing and names no tool", unixSockets, async (t) => {
   const state = tempState(t);
   await state.listen(path.join(state.hostsDir, "1.sock"), { version: "t", profile: "work@example.com", browser: "Chrome", lastFocusedAt: 1 });
   const locked = new BrokerClient({ ...state, profile: "nobody", switching: false });
@@ -214,7 +214,7 @@ test("with switching turned off, the error for a profile that is not connected l
   await assert.rejects(open.request("tabs.list"), /work@example\.com in Chrome.*profile_use/s, "with switching on, the list and the hint stay");
 });
 
-test("the error for a lost profile tells the agent to ask the user, and does not send it to profile_use", async (t) => {
+test("the error for a lost profile tells the agent to ask the user, and does not send it to profile_use", unixSockets, async (t) => {
   for (const switching of [true, false]) {
     const state = tempState(t);
     const only = await state.listen(path.join(state.hostsDir, "1.sock"), { version: "t", profile: "me@example.com", browser: "Chrome" });
@@ -229,7 +229,7 @@ test("the error for a lost profile tells the agent to ask the user, and does not
 });
 
 // Two profiles of one browser and one account, told apart only by the token each extension sent.
-test("a client recognises its profile by the extension's token, and nothing else counts after a restart", async (t) => {
+test("a client recognises its profile by the extension's token, and nothing else counts after a restart", unixSockets, async (t) => {
   const state = tempState(t);
   const same = { version: "t", profile: "me@example.com", browser: "Chrome" };
   const first = await state.listen(path.join(state.hostsDir, "1.sock"), { ...same, profileToken: "token-one", lastFocusedAt: 300 });
@@ -253,7 +253,7 @@ test("a client recognises its profile by the extension's token, and nothing else
   assert.equal((await broker.listProfiles()).find((host) => host.inUse).profileToken, "token-one");
 });
 
-test("switchTo moves the pin to the token of the new profile", async (t) => {
+test("switchTo moves the pin to the token of the new profile", unixSockets, async (t) => {
   const state = tempState(t);
   const same = { version: "t", profile: "me@example.com", browser: "Chrome" };
   await state.listen(path.join(state.hostsDir, "1.sock"), { ...same, profileToken: "token-one", lastFocusedAt: 300 });
@@ -285,7 +285,7 @@ async function originalAndCopy(t, { copyAtStart = true } = {}) {
   return { state, same, original, copy, broker, closed };
 }
 
-test("when the original goes and a copy of its profile folder is still there, the client does not move to the copy", async (t) => {
+test("when the original goes and a copy of its profile folder is still there, the client does not move to the copy", unixSockets, async (t) => {
   const { original, broker, closed } = await originalAndCopy(t);
   const gone = closed();
   original.stop();
@@ -295,7 +295,7 @@ test("when the original goes and a copy of its profile folder is still there, th
   assert.equal((await broker.listProfiles()).some((host) => host.inUse), false);
 });
 
-test("when the original restarts on a new socket, the copy does not win by coming first in the folder", async (t) => {
+test("when the original restarts on a new socket, the copy does not win by coming first in the folder", unixSockets, async (t) => {
   const { state, same, original, broker, closed } = await originalAndCopy(t, { copyAtStart: false });
   await state.listen(path.join(state.hostsDir, "6.sock"), { ...same, answeredBy: "the copy", lastFocusedAt: 200 }); // the copy starts, and sorts first
   const gone = closed();
@@ -306,7 +306,7 @@ test("when the original restarts on a new socket, the copy does not win by comin
   assert.equal(broker.host, null);
 });
 
-test("a copy that was there from the start makes the client refuse a restarted original as well", async (t) => {
+test("a copy that was there from the start makes the client refuse a restarted original as well", unixSockets, async (t) => {
   const { state, same, original, broker, closed } = await originalAndCopy(t);
   const gone = closed();
   original.stop();
@@ -315,7 +315,7 @@ test("a copy that was there from the start makes the client refuse a restarted o
   await assert.rejects(broker.request("tabs.list"), /went away.*same token.*copied Chrome profile folder.*will not guess/s);
 });
 
-test("a host chosen with switchTo is reached by its socket among hosts that send the same token, and is not replaced by the other if it goes", async (t) => {
+test("a host chosen with switchTo is reached by its socket among hosts that send the same token, and is not replaced by the other if it goes", unixSockets, async (t) => {
   const { copy: copyHost, broker, closed } = await originalAndCopy(t);
   const [original, copy] = await broker.listProfiles();
   assert.notEqual(original.id, copy.id, "the ids carry a code, since the token does not tell them apart");
@@ -330,7 +330,7 @@ test("a host chosen with switchTo is reached by its socket among hosts that send
   assert.equal(broker.host, null, "the original is still there, and is not taken instead");
 });
 
-test("a copy that starts after the client chose its profile cannot be told from the original if the original goes before they were seen together", async (t) => {
+test("a copy that starts after the client chose its profile cannot be told from the original if the original goes before they were seen together", unixSockets, async (t) => {
   // This is the limit of what can be checked. The client only looks at what is connected when it
   // connects, so a copy that appears later, and an original that goes before the next look, leave
   // one host with the token, and that is taken to be the profile the agent was in.
