@@ -1,17 +1,17 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { installEnvironment } from "./install-environment.mjs";
+import { TEMP_ROOT } from "./temp-root.mjs";
 
 const PROJECT = fileURLToPath(new URL("..", import.meta.url));
 
 // A copy of the project to install from, so a test can change its files.
 function projectCopy(t) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "acu-build-"));
+  const root = fs.mkdtempSync(path.join(TEMP_ROOT, "acu-build-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const project = path.join(root, "project");
   fs.mkdirSync(project);

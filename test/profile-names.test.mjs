@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { discoverHosts, hostTitle, pickHost, withIds } from "../src/hosts.mjs";
 import { browserDataDirectories } from "../src/paths.mjs";
 import { addProfileNames, findProfileDirectory, profileInfo } from "../src/profile-names.mjs";
 import { tempState, unixSockets } from "./fake-hosts.mjs";
+import { TEMP_ROOT } from "./temp-root.mjs";
 
 const EXTENSION_ID = "abcdefghijklmnopabcdefghijklmnop";
 
@@ -14,7 +14,7 @@ const EXTENSION_ID = "abcdefghijklmnopabcdefghijklmnop";
 // and each profile's extension storage with the token in it. The storage is LevelDB, so the token
 // sits in the middle of other bytes.
 function fakeBrowsers(t) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "acu-browsers-"));
+  const root = fs.mkdtempSync(path.join(TEMP_ROOT, "acu-browsers-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const make = (browser, profiles) => {
     const userDataDir = path.join(root, browser);
@@ -156,7 +156,7 @@ test("discoverHosts names hosts from the browsers' own files", unixSockets, asyn
 });
 
 test("browserDataDirectories lists the browsers that are installed, in the folders each uses", (t) => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), "acu-home-"));
+  const home = fs.mkdtempSync(path.join(TEMP_ROOT, "acu-home-"));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   assert.deepEqual(browserDataDirectories({ home, platform: "darwin" }), []);
   for (const folder of ["Library/Application Support/Google/Chrome Canary", "Library/Application Support/BraveSoftware/Brave-Browser", "Library/Application Support/Microsoft Edge"]) {
@@ -228,7 +228,7 @@ test("a cache that is not an object, and tokens named like object properties, ar
 });
 
 test("on Windows browserDataDirectories looks in the local app data folder, whatever the user's home is", (t) => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), "acu-home-"));
+  const home = fs.mkdtempSync(path.join(TEMP_ROOT, "acu-home-"));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   assert.deepEqual(browserDataDirectories({ home, platform: "win32", localAppData: null }), []);
   const localAppData = path.join(home, "somewhere else");

@@ -9,6 +9,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { registry } from "../src/windows-registry.mjs";
+import { TEMP_ROOT } from "./temp-root.mjs";
 
 const PROJECT = fileURLToPath(new URL("..", import.meta.url));
 const PRETEND_WINDOWS = new URL("./fixtures/pretend-windows.mjs", import.meta.url).href;
@@ -17,7 +18,7 @@ const CHROME_KEY = "HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\com.ag
 
 // A home folder with Chrome's user data folder in it, and the environment to run install in it.
 function windowsHome(t, { localAppData = true } = {}) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "acu-win-"));
+  const root = fs.mkdtempSync(path.join(TEMP_ROOT, "acu-win-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const home = path.join(root, "home");
   const appData = path.join(home, "AppData", "Local");

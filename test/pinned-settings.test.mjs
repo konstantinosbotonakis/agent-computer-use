@@ -1,17 +1,17 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { installEnvironment } from "./install-environment.mjs";
+import { TEMP_ROOT } from "./temp-root.mjs";
 
 const PROJECT = fileURLToPath(new URL("..", import.meta.url));
 const PACKAGE = JSON.parse(fs.readFileSync(path.join(PROJECT, "package.json"), "utf8"));
 
 test("settings printed by an npm install pin the version that was installed", (t) => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "acu-root-"));
+  const root = fs.mkdtempSync(path.join(TEMP_ROOT, "acu-root-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   // Run from inside a node_modules folder, as npx does.
   const project = path.join(root, "node_modules", "@csltd", "agent-computer-use");

@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { TEMP_ROOT } from "./temp-root.mjs";
 
 const CLI = fileURLToPath(new URL("../bin/agent-computer-use.mjs", import.meta.url));
 const FAKE_REGISTRY = new URL("./fixtures/fake-registry.mjs", import.meta.url).href;
@@ -20,7 +20,7 @@ function fakeLaunchctl(directory) {
 }
 
 test("install copies the host and extension and registers them with Chrome", { skip: process.platform === "win32" }, (t) => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), "acu-home-"));
+  const home = fs.mkdtempSync(path.join(TEMP_ROOT, "acu-home-"));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const chromeDir = path.join(home, process.platform === "darwin" ? "Library/Application Support/Google/Chrome" : ".config/google-chrome");
   fs.mkdirSync(chromeDir, { recursive: true });
@@ -49,7 +49,7 @@ test("install copies the host and extension and registers them with Chrome", { s
 });
 
 test("on Windows, install registers the host in the registry for the installed browsers", { skip: process.platform !== "win32" }, (t) => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), "acu-home-"));
+  const home = fs.mkdtempSync(path.join(TEMP_ROOT, "acu-home-"));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const localAppData = path.join(home, "AppData", "Local");
   fs.mkdirSync(path.join(localAppData, "Google", "Chrome", "User Data"), { recursive: true });

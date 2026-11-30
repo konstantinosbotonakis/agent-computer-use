@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { launcherScript, shellQuote } from "../src/paths.mjs";
+import { TEMP_ROOT } from "./temp-root.mjs";
 
 const PROJECT = fileURLToPath(new URL("..", import.meta.url));
 // These run the launcher with sh, which Windows does not have. Its launcher is checked below, and
@@ -32,7 +32,7 @@ function installInto(home) {
 }
 
 test("the host launcher works when the install folder has quotes, spaces and dollar signs in its name", unixOnly, (t) => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "acu-root-"));
+  const root = fs.mkdtempSync(path.join(TEMP_ROOT, "acu-root-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const home = path.join(root, "o'brien's $HOME (copy)");
   fs.mkdirSync(home);
@@ -47,7 +47,7 @@ test("the host launcher works when the install folder has quotes, spaces and dol
 });
 
 test("the launcher passes on the folder that install was told to use, because Chrome gives the host no environment", unixOnly, async (t) => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "acu-root-"));
+  const root = fs.mkdtempSync(path.join(TEMP_ROOT, "acu-root-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const home = path.join(root, "o'brien home");
   fs.mkdirSync(home);
@@ -67,7 +67,7 @@ test("the launcher passes on the folder that install was told to use, because Ch
 });
 
 test("without AGENT_COMPUTER_USE_HOME the launcher sets nothing", unixOnly, (t) => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "acu-root-"));
+  const root = fs.mkdtempSync(path.join(TEMP_ROOT, "acu-root-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const home = path.join(root, "home");
   fs.mkdirSync(path.join(home, process.platform === "darwin" ? "Library/Application Support/Google/Chrome" : ".config/google-chrome"), { recursive: true });

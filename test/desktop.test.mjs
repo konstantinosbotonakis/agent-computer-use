@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { TEMP_ROOT } from "./temp-root.mjs";
 
 // These tests put fake swiftc, open and launchctl programs first on PATH, and a fake desktop
 // helper that swiftc "compiles", so they run anywhere and never touch the real Mac or its apps.
-const root = fs.mkdtempSync(path.join(os.tmpdir(), "acu-desktop-"));
+const root = fs.mkdtempSync(path.join(TEMP_ROOT, "acu-desktop-"));
 const shims = path.join(root, "shims");
 fs.mkdirSync(shims);
 process.env.AGENT_COMPUTER_USE_HOME = path.join(root, "state");
@@ -78,7 +78,7 @@ const desktop = await import("../src/desktop.mjs");
 const { Desktop } = desktop;
 
 test("the helper source is found when the checkout path has a space in it", unixOnly, async (t) => {
-  const copy = fs.mkdtempSync(path.join(os.tmpdir(), "acu path with spaces "));
+  const copy = fs.mkdtempSync(path.join(TEMP_ROOT, "acu path with spaces "));
   t.after(() => fs.rmSync(copy, { recursive: true, force: true }));
   fs.cpSync(fileURLToPath(new URL("../src", import.meta.url)), path.join(copy, "src"), { recursive: true });
   const moved = await import(pathToFileURL(path.join(copy, "src", "desktop.mjs")).href);

@@ -1,8 +1,8 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
-import os from "node:os";
 import path from "node:path";
+import { TEMP_ROOT } from "./temp-root.mjs";
 
 // Tests that need a real page run in a headless Chromium-based browser of their own, with an
 // empty profile in a temporary folder. It is never the user's running browser. Set CHROME_PATH
@@ -43,7 +43,7 @@ export class ChromeFixture {
   }
 
   async #launch() {
-    this.#profile = fs.mkdtempSync(path.join(os.tmpdir(), "acu-chrome-"));
+    this.#profile = fs.mkdtempSync(path.join(TEMP_ROOT, "acu-chrome-"));
     const flags = ["--headless=new", "--remote-debugging-pipe", `--user-data-dir=${this.#profile}`, "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--mute-audio"];
     if (process.getuid?.() === 0) flags.push("--no-sandbox");
     this.#child = spawn(findChrome(), [...flags, "about:blank"], { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] });

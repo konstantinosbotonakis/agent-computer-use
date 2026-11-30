@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
-import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -10,6 +9,7 @@ import { createMessageReader, encodeMessage } from "../src/native-messaging.mjs"
 import { BrokerClient } from "../src/broker-client.mjs";
 import { discoverHosts } from "../src/hosts.mjs";
 import { brokerSocketPath, hostSocketPath } from "../src/paths.mjs";
+import { TEMP_ROOT } from "./temp-root.mjs";
 
 const HOST_SCRIPT = fileURLToPath(new URL("../src/native-host.mjs", import.meta.url));
 const WINDOWS = process.platform === "win32";
@@ -42,7 +42,7 @@ async function waitForFile(file) {
 }
 
 test("the host routes messages between agents and the extension", async (t) => {
-  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "acu-"));
+  const stateDir = fs.mkdtempSync(path.join(TEMP_ROOT, "acu-"));
   const host = spawn(process.execPath, [HOST_SCRIPT], { env: { ...process.env, AGENT_COMPUTER_USE_HOME: stateDir } });
   t.after(() => {
     host.kill();
@@ -90,7 +90,7 @@ function exited(host) {
 }
 
 test("each host has its own socket and leaves the old broker socket alone", async (t) => {
-  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "acu-"));
+  const stateDir = fs.mkdtempSync(path.join(TEMP_ROOT, "acu-"));
   const legacy = path.join(stateDir, "broker.sock");
   fs.writeFileSync(legacy, "");
   const first = startHost(stateDir);
@@ -108,7 +108,7 @@ test("each host has its own socket and leaves the old broker socket alone", asyn
 });
 
 test("the host removes its socket when Chrome closes its input", async (t) => {
-  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "acu-"));
+  const stateDir = fs.mkdtempSync(path.join(TEMP_ROOT, "acu-"));
   const host = startHost(stateDir);
   t.after(() => {
     host.kill();
@@ -124,7 +124,7 @@ test("the host removes its socket when Chrome closes its input", async (t) => {
 
 // Windows ends a process that is sent a signal at once, without running its handlers.
 test("the host removes its socket when it is told to stop", { skip: WINDOWS }, async (t) => {
-  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "acu-"));
+  const stateDir = fs.mkdtempSync(path.join(TEMP_ROOT, "acu-"));
   const host = startHost(stateDir);
   t.after(() => {
     host.kill();
@@ -139,7 +139,7 @@ test("the host removes its socket when it is told to stop", { skip: WINDOWS }, a
 });
 
 test("a host's socket can be connected to the moment its file appears, and no temporary file is left", async (t) => {
-  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "acu-"));
+  const stateDir = fs.mkdtempSync(path.join(TEMP_ROOT, "acu-"));
   t.after(() => fs.rmSync(stateDir, { recursive: true, force: true }));
   for (let round = 0; round < 12; round++) {
     const host = startHost(stateDir);
@@ -171,7 +171,7 @@ test("a host's socket can be connected to the moment its file appears, and no te
 });
 
 test("the host answers the extension's ping itself, and does not pass it to agents", async (t) => {
-  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "acu-"));
+  const stateDir = fs.mkdtempSync(path.join(TEMP_ROOT, "acu-"));
   const host = startHost(stateDir);
   t.after(() => {
     host.kill();
@@ -195,7 +195,7 @@ test("the host answers the extension's ping itself, and does not pass it to agen
 });
 
 async function connectedAgent(t) {
-  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "acu-"));
+  const stateDir = fs.mkdtempSync(path.join(TEMP_ROOT, "acu-"));
   const host = startHost(stateDir);
   t.after(() => {
     host.kill();
@@ -257,7 +257,7 @@ test("an agent cannot send the host's or the extension's own operations", async 
 });
 
 test("the host's answer to a ping carries the build id from its folder, read fresh each time", async (t) => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "acu-"));
+  const root = fs.mkdtempSync(path.join(TEMP_ROOT, "acu-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   // An installed host is a copy of these files, with the build id install wrote beside them.
   const hostDir = path.join(root, "host");
@@ -301,7 +301,7 @@ test("a host listens on a socket of its own in hosts/, or on Windows on a named 
 });
 
 test("an agent finds a running host from what it leaves in hosts/ and reaches the extension through it, on every system", async (t) => {
-  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "acu-"));
+  const stateDir = fs.mkdtempSync(path.join(TEMP_ROOT, "acu-"));
   const host = startHost(stateDir);
   let client;
   t.after(() => {
@@ -342,7 +342,7 @@ test("an agent finds a running host from what it leaves in hosts/ and reaches th
 // believes it is on Windows (test/fixtures/pretend-windows.mjs), so it leaves a marker and no socket
 // file, and its pipe, which here is a file in the folder it was started in, is only found through the marker.
 test("a host that takes the Windows branches leaves a marker for its pipe and no socket file, and removes the marker when it stops", { skip: WINDOWS }, async (t) => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "acu-"));
+  const root = fs.mkdtempSync(path.join(TEMP_ROOT, "acu-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const stateDir = path.join(root, "state");
   const pipes = path.join(root, "pipes");

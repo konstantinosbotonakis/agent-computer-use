@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { createMessageReader, encodeMessage } from "../src/native-messaging.mjs";
 import { startMcpClient } from "./mcp-client.mjs";
+import { TEMP_ROOT } from "./temp-root.mjs";
 
 const HOST_SCRIPT = fileURLToPath(new URL("../src/native-host.mjs", import.meta.url));
 
@@ -34,7 +34,7 @@ async function startProfile(stateDir, info) {
 }
 
 test("the MCP server finds each profile's host, uses the newest, and honours AGENT_COMPUTER_USE_PROFILE", async (t) => {
-  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "acu-"));
+  const stateDir = fs.mkdtempSync(path.join(TEMP_ROOT, "acu-"));
   const profiles = [
     await startProfile(stateDir, { profile: "work@example.com", browser: "Chrome", lastFocusedAt: Date.parse("2026-11-29T09:00:00Z") }),
     await startProfile(stateDir, { profile: "home@example.com", browser: "Brave", lastFocusedAt: Date.parse("2026-11-29T10:00:00Z") }),
@@ -113,7 +113,7 @@ test("the MCP server finds each profile's host, uses the newest, and honours AGE
 });
 
 test("with profile switching turned off, profiles_list shows only the profile the agent is in", async (t) => {
-  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "acu-"));
+  const stateDir = fs.mkdtempSync(path.join(TEMP_ROOT, "acu-"));
   const profiles = [
     await startProfile(stateDir, { profile: "work@example.com", browser: "Chrome", lastFocusedAt: 1000 }),
     await startProfile(stateDir, { profile: "home@example.com", browser: "Brave", lastFocusedAt: 2000 }),
@@ -134,7 +134,7 @@ test("with profile switching turned off, profiles_list shows only the profile th
 });
 
 test("with switching turned off, a profile that is not connected is reported without listing the others", async (t) => {
-  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "acu-"));
+  const stateDir = fs.mkdtempSync(path.join(TEMP_ROOT, "acu-"));
   const profiles = [
     await startProfile(stateDir, { profile: "work@example.com", browser: "Chrome", lastFocusedAt: 1000 }),
     await startProfile(stateDir, { profile: "home@example.com", browser: "Brave", lastFocusedAt: 2000 }),
@@ -159,7 +159,7 @@ test("with switching turned off, a profile that is not connected is reported wit
 });
 
 test("a profile the user named is listed and chosen by that name", async (t) => {
-  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "acu-"));
+  const stateDir = fs.mkdtempSync(path.join(TEMP_ROOT, "acu-"));
   const profiles = [
     await startProfile(stateDir, { profile: "", label: "Client work", browser: "Chrome", lastFocusedAt: 2000 }),
     await startProfile(stateDir, { profile: "", label: "", browser: "Chrome", lastFocusedAt: 1000 }),

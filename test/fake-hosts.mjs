@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
-import os from "node:os";
 import path from "node:path";
+import { TEMP_ROOT } from "./temp-root.mjs";
 
 // A host that answers pings, and any other op with its own name, so a test can tell hosts apart.
 export function fakeHost(socketPath, info, { silent = false } = {}) {
@@ -43,7 +43,7 @@ export function fakeEndpoint(state, name) {
 }
 
 export function tempState(t) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acu-"));
+  const dir = fs.mkdtempSync(path.join(TEMP_ROOT, "acu-"));
   const hostsDir = path.join(dir, "hosts");
   fs.mkdirSync(hostsDir);
   const servers = [];
