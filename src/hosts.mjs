@@ -78,21 +78,21 @@ export async function discoverHosts({
   userDataDirs = browserDataDirectories(),
   profileCache = path.join(STATE_DIR, "profile-cache.json"),
 } = {}) {
-  // Each host as { file, endpoint }: the file that says it is there, and where to connect to it.
-  const hostsIn = () => {
+  const hostFilesIn = () => {
     try {
       return fs
         .readdirSync(hostsDir)
         .filter((name) => name.endsWith(".sock") || (name.endsWith(".pipe") && pidOf(name) !== null))
         .sort()
-        .map((name) => ({ file: path.join(hostsDir, name), endpoint: name.endsWith(".pipe") ? pipePath(pidOf(name)) : path.join(hostsDir, name) }));
+        .map((name) => path.join(hostsDir, name));
     } catch {
       return [];
     }
   };
-  const probe = async ({ file, endpoint = file }) => {
+  // A socket is connected to where it is. A marker stands for the pipe of the host it is named after.
+  const probe = async (file) => {
     try {
-      return await pingSocket(endpoint, timeoutMs);
+      return await pingSocket(file.endsWith(".pipe") ? pipePath(pidOf(file)) : file, timeoutMs);
     } catch (error) {
       if ((error.code === "ECONNREFUSED" || error.code === "ENOENT") && ownerIsGone(file)) {
         try {
@@ -113,11 +113,11 @@ export async function discoverHosts({
   } catch {
     // No hosts folder yet.
   }
-  const hosts = (await Promise.all(hostsIn().map(probe))).filter(Boolean);
+  const hosts = (await Promise.all(hostFilesIn().map(probe))).filter(Boolean);
   // The legacy socket is a file on macOS and Linux and a named pipe on Windows, where fs cannot say
   // whether it exists. Connecting says it, and a socket that is not there is nothing to delete.
-  if (hosts.length === 0 && hostsIn().length === 0) {
-    const legacy = await probe({ file: legacySocket });
+  if (hosts.length === 0 && hostFilesIn().length === 0) {
+    const legacy = await probe(legacySocket);
     if (legacy) hosts.push(legacy);
   }
   return withIds(addProfileNames(hosts, { userDataDirs, cacheFile: profileCache }));

@@ -7,9 +7,19 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { createMessageReader, encodeMessage } from "../src/native-messaging.mjs";
-import { brokerSocketPath } from "../src/paths.mjs";
+import { BrokerClient } from "../src/broker-client.mjs";
+import { discoverHosts } from "../src/hosts.mjs";
+import { brokerSocketPath, hostSocketPath } from "../src/paths.mjs";
 
 const HOST_SCRIPT = fileURLToPath(new URL("../src/native-host.mjs", import.meta.url));
+const WINDOWS = process.platform === "win32";
+
+// Where a host started in stateDir is found and reached. file is what it leaves in hosts/ for agents to
+// find, and socketPath is what they connect to. On macOS and Linux they are the same socket. On Windows
+// the host listens on a named pipe and leaves an empty marker beside it, once the pipe is listening.
+function hostAt(stateDir, host) {
+  return { file: path.join(stateDir, "hosts", `${host.pid}.${WINDOWS ? "pipe" : "sock"}`), socketPath: hostSocketPath(stateDir, host.pid) };
+}
 
 function nextValue(queue) {
   return new Promise((resolve) => {
@@ -43,10 +53,13 @@ test("the host routes messages between agents and the extension", async (t) => {
   const toExtension = { items: [], waiters: [] };
   host.stdout.on("data", createMessageReader((message) => pushValue(toExtension, message)));
 
-  const socketPath = path.join(stateDir, "hosts", `${host.pid}.sock`);
-  await waitForFile(socketPath);
-  assert.equal(fs.statSync(socketPath).mode & 0o777, 0o600);
-  assert.equal(fs.statSync(path.dirname(socketPath)).mode & 0o777, 0o700);
+  const { file, socketPath } = hostAt(stateDir, host);
+  await waitForFile(file);
+  // Windows has no file modes. A pipe there keeps Windows' own access rules.
+  if (!WINDOWS) {
+    assert.equal(fs.statSync(socketPath).mode & 0o777, 0o600);
+    assert.equal(fs.statSync(path.dirname(socketPath)).mode & 0o777, 0o700);
+  }
 
   const agent = net.createConnection(socketPath);
   const toAgent = { items: [], waiters: [] };
@@ -87,9 +100,10 @@ test("each host has its own socket and leaves the old broker socket alone", asyn
     second.kill();
     fs.rmSync(stateDir, { recursive: true, force: true });
   });
-  const sockets = [first, second].map((host) => path.join(stateDir, "hosts", `${host.pid}.sock`));
-  await Promise.all(sockets.map(waitForFile));
-  assert.notEqual(sockets[0], sockets[1]);
+  const hosts = [first, second].map((host) => hostAt(stateDir, host));
+  await Promise.all(hosts.map(({ file }) => waitForFile(file)));
+  assert.notEqual(hosts[0].file, hosts[1].file);
+  assert.notEqual(hosts[0].socketPath, hosts[1].socketPath);
   assert.equal(fs.existsSync(legacy), true);
 });
 
@@ -100,27 +114,28 @@ test("the host removes its socket when Chrome closes its input", async (t) => {
     host.kill();
     fs.rmSync(stateDir, { recursive: true, force: true });
   });
-  const socketPath = path.join(stateDir, "hosts", `${host.pid}.sock`);
-  await waitForFile(socketPath);
+  const { file } = hostAt(stateDir, host);
+  await waitForFile(file);
   const done = exited(host);
   host.stdin.end();
   await done;
-  assert.equal(fs.existsSync(socketPath), false);
+  assert.equal(fs.existsSync(file), false);
 });
 
-test("the host removes its socket when it is told to stop", async (t) => {
+// Windows ends a process that is sent a signal at once, without running its handlers.
+test("the host removes its socket when it is told to stop", { skip: WINDOWS }, async (t) => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "acu-"));
   const host = startHost(stateDir);
   t.after(() => {
     host.kill();
     fs.rmSync(stateDir, { recursive: true, force: true });
   });
-  const socketPath = path.join(stateDir, "hosts", `${host.pid}.sock`);
-  await waitForFile(socketPath);
+  const { file } = hostAt(stateDir, host);
+  await waitForFile(file);
   const done = exited(host);
   host.kill("SIGTERM");
   await done;
-  assert.equal(fs.existsSync(socketPath), false);
+  assert.equal(fs.existsSync(file), false);
 });
 
 test("a host's socket can be connected to the moment its file appears, and no temporary file is left", async (t) => {
@@ -129,11 +144,11 @@ test("a host's socket can be connected to the moment its file appears, and no te
   for (let round = 0; round < 12; round++) {
     const host = startHost(stateDir);
     t.after(() => host.kill());
-    const socketPath = path.join(stateDir, "hosts", `${host.pid}.sock`);
+    const { file, socketPath } = hostAt(stateDir, host);
     // Looks as often as it can, and connects the moment the file is there.
     let outcome = null;
     for (let attempt = 0; attempt < 200_000 && outcome === null; attempt++) {
-      if (!fs.existsSync(socketPath)) {
+      if (!fs.existsSync(file)) {
         await new Promise((resolve) => setImmediate(resolve));
         continue;
       }
@@ -148,7 +163,8 @@ test("a host's socket can be connected to the moment its file appears, and no te
     }
     assert.equal(outcome, "connected", `round ${round}`);
     const done = exited(host);
-    host.kill("SIGTERM");
+    if (WINDOWS) host.stdin.end();
+    else host.kill("SIGTERM");
     await done;
   }
   assert.deepEqual(fs.readdirSync(path.join(stateDir, "hosts")), [], "neither the socket nor its temporary name is left");
@@ -163,8 +179,8 @@ test("the host answers the extension's ping itself, and does not pass it to agen
   });
   const toExtension = { items: [], waiters: [] };
   host.stdout.on("data", createMessageReader((message) => pushValue(toExtension, message)));
-  const socketPath = path.join(stateDir, "hosts", `${host.pid}.sock`);
-  await waitForFile(socketPath);
+  const { file, socketPath } = hostAt(stateDir, host);
+  await waitForFile(file);
   const agent = net.createConnection(socketPath);
   const received = [];
   agent.setEncoding("utf8");
@@ -187,8 +203,8 @@ async function connectedAgent(t) {
   });
   const toExtension = { items: [], waiters: [] };
   host.stdout.on("data", createMessageReader((message) => pushValue(toExtension, message)));
-  const socketPath = path.join(stateDir, "hosts", `${host.pid}.sock`);
-  await waitForFile(socketPath);
+  const { file, socketPath } = hostAt(stateDir, host);
+  await waitForFile(file);
   const agent = net.createConnection(socketPath);
   const toAgent = { items: [], waiters: [] };
   let closed = false;
@@ -270,4 +286,97 @@ test("the broker is a socket in the state folder, or on Windows a named pipe per
   assert.match(pipe, /^\\\\\.\\pipe\\agent-computer-use-[0-9a-f]{16}$/);
   assert.equal(brokerSocketPath(String.raw`C:\Users\me\.agent-computer-use`, "win32"), pipe);
   assert.notEqual(brokerSocketPath(String.raw`D:\other-state`, "win32"), pipe);
+});
+
+test("a host listens on a socket of its own in hosts/, or on Windows on a named pipe of its own, one for each process id", () => {
+  assert.equal(hostSocketPath("/home/me/.agent-computer-use", 4242, "linux"), path.join("/home/me/.agent-computer-use", "hosts", "4242.sock"));
+  assert.equal(hostSocketPath("/Users/me/.agent-computer-use", 4242, "darwin"), path.join("/Users/me/.agent-computer-use", "hosts", "4242.sock"));
+  const state = String.raw`C:\Users\me\.agent-computer-use`;
+  const pipe = hostSocketPath(state, 4242, "win32");
+  assert.match(pipe, /^\\\\\.\\pipe\\agent-computer-use-[0-9a-f]{16}-4242$/);
+  assert.equal(pipe, `${brokerSocketPath(state, "win32")}-4242`, "the broker's pipe name for this user and folder, then the process id");
+  assert.equal(hostSocketPath(state, 4242, "win32"), pipe);
+  assert.notEqual(hostSocketPath(state, 4243, "win32"), pipe);
+  assert.notEqual(hostSocketPath(String.raw`D:\other-state`, 4242, "win32"), pipe);
+});
+
+test("an agent finds a running host from what it leaves in hosts/ and reaches the extension through it, on every system", async (t) => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "acu-"));
+  const host = startHost(stateDir);
+  let client;
+  t.after(() => {
+    client?.close();
+    host.kill();
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  });
+  // The test plays the extension behind the host.
+  host.stdout.on(
+    "data",
+    createMessageReader(({ agent, id, op }) => {
+      const result = op === "ping" ? { version: "test", profile: "me@example.com", browser: "Chrome", lastFocusedAt: 7 } : { answeredTo: op };
+      host.stdin.write(encodeMessage({ agent, id, result }));
+    }),
+  );
+  const { file, socketPath } = hostAt(stateDir, host);
+  await waitForFile(file);
+
+  // Not the user's own folders: the default for a pipe's name, the legacy socket and the browsers' folders all depend on the machine.
+  const options = {
+    hostsDir: path.join(stateDir, "hosts"),
+    legacySocket: brokerSocketPath(stateDir),
+    pipePath: (pid) => hostSocketPath(stateDir, pid, "win32"),
+    userDataDirs: [],
+    profileCache: path.join(stateDir, "profile-cache.json"),
+  };
+  const hosts = await discoverHosts(options);
+  assert.deepEqual(
+    hosts.map(({ socketPath: found, profile, browser }) => [found, profile, browser]),
+    [[socketPath, "me@example.com", "Chrome"]],
+  );
+  client = new BrokerClient(options);
+  assert.deepEqual(await client.request("tabs.list"), { answeredTo: "tabs.list" });
+});
+
+// Real Windows runs the tests above with a real pipe. This one makes the other systems take the same
+// branches of the host, so a change to them shows up before it reaches the Windows job. The host
+// believes it is on Windows (test/fixtures/pretend-windows.mjs), so it leaves a marker and no socket
+// file, and its pipe, which here is a file in the folder it was started in, is only found through the marker.
+test("a host that takes the Windows branches leaves a marker for its pipe and no socket file, and removes the marker when it stops", { skip: WINDOWS }, async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "acu-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const stateDir = path.join(root, "state");
+  const pipes = path.join(root, "pipes");
+  fs.mkdirSync(pipes);
+  const pretend = fileURLToPath(new URL("./fixtures/pretend-windows.mjs", import.meta.url));
+  const host = spawn(process.execPath, ["--import", pretend, HOST_SCRIPT], { cwd: pipes, env: { ...process.env, AGENT_COMPUTER_USE_HOME: stateDir } });
+  t.after(() => host.kill());
+  host.stdout.on(
+    "data",
+    createMessageReader(({ agent, id, op }) => host.stdin.write(encodeMessage({ agent, id, result: op === "ping" ? { version: "test", profile: "me@example.com", browser: "Chrome" } : { answeredTo: op } }))),
+  );
+  const marker = path.join(stateDir, "hosts", `${host.pid}.pipe`);
+  await waitForFile(marker);
+
+  assert.deepEqual(fs.readdirSync(path.join(stateDir, "hosts")), [`${host.pid}.pipe`], "a marker, and no socket file or temporary name");
+  assert.equal(fs.readFileSync(marker, "utf8"), "", "the marker holds nothing for an agent to follow");
+  const pipe = hostSocketPath(stateDir, host.pid, "win32");
+  assert.deepEqual(fs.readdirSync(pipes), [pipe], "the host listens on the pipe's name, not on a file in its folder");
+
+  const options = {
+    hostsDir: path.join(stateDir, "hosts"),
+    legacySocket: brokerSocketPath(stateDir),
+    pipePath: (pid) => path.join(pipes, hostSocketPath(stateDir, pid, "win32")),
+    userDataDirs: [],
+    profileCache: path.join(stateDir, "profile-cache.json"),
+  };
+  const hosts = await discoverHosts(options);
+  assert.deepEqual(
+    hosts.map(({ profile, socketPath }) => [profile, socketPath]),
+    [["me@example.com", path.join(pipes, pipe)]],
+  );
+
+  const done = exited(host);
+  host.stdin.end();
+  await done;
+  assert.deepEqual(fs.readdirSync(path.join(stateDir, "hosts")), [], "the marker goes with the host");
 });

@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { BrokerClient } from "../src/broker-client.mjs";
 import { describeHost, discoverHosts, pickHost, withIds } from "../src/hosts.mjs";
 import { spawn } from "node:child_process";
-import { leaveStaleSocket, tempState } from "./fake-hosts.mjs";
+import { fakeEndpoint, leaveStaleSocket, tempState, unixSockets } from "./fake-hosts.mjs";
 
 // The id of a process that has just ended.
 async function deadProcessId() {
@@ -104,7 +104,7 @@ test("pickHost can name the copy of a browser that has a code in its id", () => 
   for (const found of hosts) assert.equal(pickHost(hosts, found.id).socketPath, found.socketPath);
 });
 
-test("discoverHosts returns the hosts that answer and deletes sockets that refuse connections", async (t) => {
+test("discoverHosts returns the hosts that answer and deletes sockets that refuse connections", unixSockets, async (t) => {
   const state = tempState(t);
   await state.listen(path.join(state.hostsDir, "1.sock"), { version: "0.3.0", profile: "work@example.com", browser: "Chrome", lastFocusedAt: 5 });
   await state.listen(path.join(state.hostsDir, "3.sock"), { version: "0.3.0", profile: "home@example.com", browser: "Brave", lastFocusedAt: 9 });
@@ -122,7 +122,7 @@ test("discoverHosts returns the hosts that answer and deletes sockets that refus
   assert.deepEqual(fs.readdirSync(state.hostsDir).sort(), ["1.sock", "3.sock"]);
 });
 
-test("a socket that refuses connections is only deleted when the process it is named after is gone", async (t) => {
+test("a socket that refuses connections is only deleted when the process it is named after is gone", unixSockets, async (t) => {
   const state = tempState(t);
   const stale = await leaveStaleSocket(state.hostsDir);
   // The same dead socket, but named after a process that is alive: this one. Another process
@@ -138,14 +138,14 @@ test("a socket that refuses connections is only deleted when the process it is n
   assert.equal(fs.existsSync(gone), false, "its process is gone, so it is");
 });
 
-test("the old broker.sock, which is named after no process, is deleted when it refuses connections", async (t) => {
+test("the old broker.sock, which is named after no process, is deleted when it refuses connections", unixSockets, async (t) => {
   const state = tempState(t);
   fs.renameSync(await leaveStaleSocket(state.dir), state.legacySocket);
   assert.deepEqual(await discoverHosts(state), []);
   assert.equal(fs.existsSync(state.legacySocket), false);
 });
 
-test("discoverHosts keeps a host that is slow to answer, but does not offer it", async (t) => {
+test("discoverHosts keeps a host that is slow to answer, but does not offer it", unixSockets, async (t) => {
   const state = tempState(t);
   const slow = path.join(state.hostsDir, "1.sock");
   await state.listen(slow, {}, { silent: true });
@@ -153,14 +153,14 @@ test("discoverHosts keeps a host that is slow to answer, but does not offer it",
   assert.equal(fs.existsSync(slow), true);
 });
 
-test("discoverHosts fills in the profile fields for an extension that only reports a version", async (t) => {
+test("discoverHosts fills in the profile fields for an extension that only reports a version", unixSockets, async (t) => {
   const state = tempState(t);
   await state.listen(path.join(state.hostsDir, "1.sock"), { version: "0.2.1" });
   const socketPath = path.join(state.hostsDir, "1.sock");
   assert.deepEqual(await discoverHosts(state), withIds([{ socketPath, version: "0.2.1", profile: "", label: "", browser: "", lastFocusedAt: 0, profileToken: "", extensionId: "" }]));
 });
 
-test("discoverHosts falls back to the old broker.sock only when no host has its own socket", async (t) => {
+test("discoverHosts falls back to the old broker.sock only when no host has its own socket", unixSockets, async (t) => {
   const state = tempState(t);
   await state.listen(state.legacySocket, { version: "0.2.1" });
   assert.equal((await discoverHosts(state)).length, 1, "used when hosts/ is empty");
@@ -174,19 +174,19 @@ test("discoverHosts falls back to the old broker.sock only when no host has its 
   );
 });
 
-test("discoverHosts uses the old socket when every socket in hosts/ was stale", async (t) => {
+test("discoverHosts uses the old socket when every socket in hosts/ was stale", unixSockets, async (t) => {
   const state = tempState(t);
   await leaveStaleSocket(state.hostsDir);
   await state.listen(state.legacySocket, { version: "0.2.1" });
   assert.equal((await discoverHosts(state)).length, 1);
 });
 
-test("discoverHosts returns nothing when there is no hosts folder or socket at all", async (t) => {
+test("discoverHosts returns nothing when there is no hosts folder or socket at all", unixSockets, async (t) => {
   const state = tempState(t);
   assert.deepEqual(await discoverHosts({ ...state, hostsDir: path.join(state.dir, "missing") }), []);
 });
 
-test("the broker client works in the profile used last, and stays there for the whole session", async (t) => {
+test("the broker client works in the profile used last, and stays there for the whole session", unixSockets, async (t) => {
   const state = tempState(t);
   await state.listen(path.join(state.hostsDir, "1.sock"), { version: "0.3.0", profile: "work@example.com", browser: "Chrome", lastFocusedAt: 100 });
   await state.listen(path.join(state.hostsDir, "2.sock"), { version: "0.3.0", profile: "home@example.com", browser: "Chrome", lastFocusedAt: 200 });
@@ -208,7 +208,7 @@ test("the broker client works in the profile used last, and stays there for the 
   assert.deepEqual(await client.request("tabs.list"), { answeredBy: "home@example.com" });
 });
 
-test("after its host goes away the broker client does not reconnect to a profile it cannot recognise, and never moves to another", async (t) => {
+test("after its host goes away the broker client does not reconnect to a profile it cannot recognise, and never moves to another", unixSockets, async (t) => {
   const state = tempState(t);
   const first = path.join(state.hostsDir, "1.sock");
   const info = { version: "0.3.0", profile: "work@example.com", browser: "Chrome", lastFocusedAt: 200 };
@@ -235,7 +235,7 @@ test("after its host goes away the broker client does not reconnect to a profile
   assert.deepEqual(await client.request("tabs.list"), { answeredBy: "work@example.com" });
 });
 
-test("the broker client follows AGENT_COMPUTER_USE_PROFILE and explains a profile that is not connected", async (t) => {
+test("the broker client follows AGENT_COMPUTER_USE_PROFILE and explains a profile that is not connected", unixSockets, async (t) => {
   const state = tempState(t);
   await state.listen(path.join(state.hostsDir, "1.sock"), { version: "0.3.0", profile: "work@example.com", browser: "Chrome", lastFocusedAt: 100 });
   await state.listen(path.join(state.hostsDir, "2.sock"), { version: "0.3.0", profile: "home@example.com", browser: "Brave", lastFocusedAt: 200 });
@@ -250,7 +250,7 @@ test("the broker client follows AGENT_COMPUTER_USE_PROFILE and explains a profil
   assert.equal((await nobody.listProfiles()).some((host) => host.inUse), false);
 });
 
-test("the broker client says Chrome is not reachable when no profile is connected", async (t) => {
+test("the broker client says Chrome is not reachable when no profile is connected", unixSockets, async (t) => {
   const state = tempState(t);
   const client = new BrokerClient({ ...state, profile: "" });
   await assert.rejects(client.request("tabs.list"), /not reachable/);
@@ -264,7 +264,7 @@ test("pickHost can leave the list of profiles out of its error", () => {
   assert.equal(pickHost(hosts, "brave", { list: false }).browser, "Brave", "a match is a match either way");
 });
 
-test("a host's temporary socket name is removed when its process is gone, and only then", async (t) => {
+test("a host's temporary socket name is removed when its process is gone, and only then", unixSockets, async (t) => {
   const state = tempState(t);
   const dead = await deadProcessId();
   const files = {
@@ -284,7 +284,7 @@ test("a host's temporary socket name is removed when its process is gone, and on
   }
 });
 
-test("a socket that is not yet listening is not offered, and its host's temporary name is not mistaken for a gone one", async (t) => {
+test("a socket that is not yet listening is not offered, and its host's temporary name is not mistaken for a gone one", unixSockets, async (t) => {
   const state = tempState(t);
   // The process id in <pid>.sock.tmp is read the same way as in <pid>.sock, so a live host's file stays.
   const starting = path.join(state.hostsDir, `${process.pid}.sock.tmp`);
@@ -323,3 +323,74 @@ test("two profiles with the same name in one browser are told apart by a code", 
   assert.match(first.id, /^chrome:work#[0-9a-f]{6}$/);
   assert.notEqual(first.id, second.id);
 });
+
+// A Windows host listens on a named pipe, which is not a file, so it leaves hosts/<pid>.pipe for agents to
+// find. These tests put a fake host where the pipe would be (on Windows a real pipe, elsewhere a socket
+// file) and point discoverHosts at it through pipePath, so they run on every system.
+test("a host's marker file leads discoverHosts to its pipe, and what the file holds is never used", async (t) => {
+  const state = tempState(t);
+  const pipe = fakeEndpoint(state, "work");
+  await state.listen(pipe, { version: "0.3.0", profile: "work@example.com", browser: "Chrome", lastFocusedAt: 5 });
+  const marker = path.join(state.hostsDir, "4242.pipe");
+  fs.writeFileSync(marker, "an address that would send an agent somewhere else");
+  const asked = [];
+  const pipePath = (pid) => {
+    asked.push(pid);
+    return pipe;
+  };
+
+  const hosts = await discoverHosts({ ...state, pipePath });
+  assert.deepEqual(
+    hosts.map(({ socketPath, profile, id }) => [socketPath, profile, id]),
+    [[pipe, "work@example.com", "chrome:work@example.com"]],
+    "the host is reached at the pipe made from its process id",
+  );
+  assert.deepEqual(asked, [4242], "the process id in the file's name, as a number");
+  assert.equal(fs.existsSync(marker), true, "a marker of a host that answered is kept");
+});
+
+test("a marker whose pipe is gone is deleted when its process is gone, and only then", async (t) => {
+  const state = tempState(t);
+  const dead = await deadProcessId();
+  const files = {
+    dead: `${dead}.pipe`,
+    alive: `${process.pid}.pipe`,
+    notAPid: "notes.pipe",
+    partlyNumber: `${dead}x.pipe`,
+    otherSuffix: `${dead}.pipe.bak`,
+  };
+  for (const name of Object.values(files)) fs.writeFileSync(path.join(state.hostsDir, name), "");
+  const asked = [];
+  const nobody = fakeEndpoint(state, "nobody-listens-here");
+  const pipePath = (pid) => {
+    asked.push(pid);
+    return nobody;
+  };
+
+  assert.deepEqual(await discoverHosts({ ...state, pipePath }), []);
+  assert.deepEqual([...asked].sort(), [dead, process.pid].sort(), "only names that are a process id lead anywhere");
+  assert.equal(fs.existsSync(path.join(state.hostsDir, files.dead)), false, "left by a host that died");
+  for (const keep of ["alive", "notAPid", "partlyNumber", "otherSuffix"]) {
+    assert.equal(fs.existsSync(path.join(state.hostsDir, files[keep])), true, `${keep} is not a dead host's marker, so it stays`);
+  }
+});
+
+test("the old broker pipe is used only when no host has a marker of its own, and a marker that was stale does not count", async (t) => {
+  const state = tempState(t);
+  const broker = fakeEndpoint(state, "broker");
+  await state.listen(broker, { version: "0.2.1" });
+  const pipe = fakeEndpoint(state, "new");
+  await state.listen(pipe, { version: "0.3.0", profile: "me@example.com", browser: "Chrome", lastFocusedAt: 1 });
+  const options = { ...state, legacySocket: broker, pipePath: (pid) => (pid === process.pid ? pipe : fakeEndpoint(state, "gone")) };
+
+  assert.deepEqual((await discoverHosts(options)).map((found) => found.socketPath), [broker], "with no marker, the old broker answers");
+
+  const dead = await deadProcessId();
+  fs.writeFileSync(path.join(state.hostsDir, `${dead}.pipe`), "");
+  assert.deepEqual((await discoverHosts(options)).map((found) => found.socketPath), [broker], "a marker of a host that died is deleted, and counts for nothing");
+  assert.equal(fs.existsSync(path.join(state.hostsDir, `${dead}.pipe`)), false);
+
+  fs.writeFileSync(path.join(state.hostsDir, `${process.pid}.pipe`), "");
+  assert.deepEqual((await discoverHosts(options)).map((found) => found.socketPath), [pipe], "a host with a marker hides the old broker");
+});
+

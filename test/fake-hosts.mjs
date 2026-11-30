@@ -30,6 +30,18 @@ export function fakeHost(socketPath, info, { silent = false } = {}) {
   return new Promise((resolve) => server.listen(socketPath, () => resolve(server)));
 }
 
+// Windows has no socket files, so a fake host there can only listen on a named pipe. Tests that put
+// a fake host at a path in hostsDir, or look at the files there, need socket files, and are skipped on
+// Windows. native-host.test.mjs runs real hosts on every system, and the tests of hosts' marker files
+// in hosts.test.mjs put their fake hosts on fakeEndpoint, which works everywhere.
+export const unixSockets = { skip: process.platform === "win32" };
+
+// Where a fake host listens when the test reaches it some other way than by a file in hostsDir: a
+// file in the state folder, or on Windows a named pipe.
+export function fakeEndpoint(state, name) {
+  return process.platform === "win32" ? String.raw`\\.\pipe\acu-test-${path.basename(state.dir)}-${name}` : path.join(state.dir, name);
+}
+
 export function tempState(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acu-"));
   const hostsDir = path.join(dir, "hosts");
