@@ -157,7 +157,7 @@ test("discoverHosts fills in the profile fields for an extension that only repor
   const state = tempState(t);
   await state.listen(path.join(state.hostsDir, "1.sock"), { version: "0.2.1" });
   const socketPath = path.join(state.hostsDir, "1.sock");
-  assert.deepEqual(await discoverHosts(state), withIds([{ socketPath, version: "0.2.1", profile: "", label: "", browser: "", lastFocusedAt: 0, profileToken: "", extensionId: "" }]));
+  assert.deepEqual(await discoverHosts(state), withIds([{ socketPath, version: "0.2.1", profile: "", emailShared: false, label: "", browser: "", lastFocusedAt: 0, profileToken: "", extensionId: "" }]));
 });
 
 test("discoverHosts falls back to the old broker.sock only when no host has its own socket", unixSockets, async (t) => {

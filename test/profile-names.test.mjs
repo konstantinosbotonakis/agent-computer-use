@@ -70,11 +70,11 @@ test("an unreadable, missing or odd Local State gives no name instead of an erro
 
 const reported = (token, extra = {}) => ({ socketPath: "/hosts/1.sock", version: "1", profile: "", label: "", browser: "Chrome", lastFocusedAt: 0, profileToken: token, extensionId: EXTENSION_ID, ...extra });
 
-test("hosts get their profile's name, and the account when the browser knows it and the extension did not", (t) => {
+test("hosts get their profile's name, and the account when the browser knows it, the extension did not send it and the user shared it", (t) => {
   const { make, cacheFile } = fakeBrowsers(t);
   const chrome = make("chrome", { "Profile 1": { name: "Work", userName: "me@corp.example", token: "t-work" }, "Profile 2": { name: "Person 2", token: "t-person" } });
   const [work, person, stranger, plain] = addProfileNames(
-    [reported("t-work"), reported("t-person"), reported("t-unknown"), reported("", { profile: "kept@example.com" })],
+    [reported("t-work", { emailShared: true }), reported("t-person", { emailShared: true }), reported("t-unknown"), reported("", { profile: "kept@example.com" })],
     { userDataDirs: [chrome], cacheFile },
   );
   assert.deepEqual([work.profileName, work.profile], ["Work", "me@corp.example"]);
@@ -83,6 +83,15 @@ test("hosts get their profile's name, and the account when the browser knows it 
   assert.equal(plain.profileName, undefined);
   const withEmail = addProfileNames([reported("t-work", { profile: "identity@example.com" })], { userDataDirs: [chrome], cacheFile })[0];
   assert.equal(withEmail.profile, "identity@example.com", "the email Chrome gave the extension is kept");
+});
+
+test("the account in the browser's files stays out when the user has not shared the email", (t) => {
+  const { make, cacheFile } = fakeBrowsers(t);
+  const chrome = make("chrome", { "Profile 1": { name: "Work", userName: "me@corp.example", token: "t-work" } });
+  for (const host of [reported("t-work"), reported("t-work", { emailShared: false })]) {
+    const [named] = addProfileNames([host], { userDataDirs: [chrome], cacheFile });
+    assert.deepEqual([named.profileName, named.profile], ["Work", ""]);
+  }
 });
 
 test("where a token was found is remembered, so later runs do not look in every profile", (t) => {
@@ -141,7 +150,7 @@ test("discoverHosts names hosts from the browsers' own files", unixSockets, asyn
   const { make, cacheFile } = fakeBrowsers(t);
   const chrome = make("chrome", { "Profile 3": { name: "Workspace", userName: "me@corp.example", token: "t-3" } });
   const state = tempState(t);
-  await state.listen(path.join(state.hostsDir, "1.sock"), { version: "1", profile: "", browser: "Chrome", lastFocusedAt: 5, profileToken: "t-3", extensionId: EXTENSION_ID });
+  await state.listen(path.join(state.hostsDir, "1.sock"), { version: "1", profile: "", emailShared: true, browser: "Chrome", lastFocusedAt: 5, profileToken: "t-3", extensionId: EXTENSION_ID });
   await state.listen(path.join(state.hostsDir, "2.sock"), { version: "1", profile: "", browser: "Brave", lastFocusedAt: 9 });
 
   const hosts = await discoverHosts({ ...state, userDataDirs: [chrome], profileCache: cacheFile });

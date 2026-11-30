@@ -7,9 +7,10 @@ import { loadExtension, MANIFEST } from "./extension-harness.mjs";
 const normalWindow = (id, extra = {}) => ({ id, type: "normal", focused: true, ...extra });
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
-test("the manifest asks for the identity permissions that ping needs", () => {
-  assert.ok(MANIFEST.permissions.includes("identity"));
-  assert.ok(MANIFEST.permissions.includes("identity.email"));
+test("the identity permissions that ping uses for the email are optional, off until the user turns them on", () => {
+  assert.deepEqual(MANIFEST.optional_permissions, ["identity", "identity.email"]);
+  assert.ok(!MANIFEST.permissions.includes("identity"));
+  assert.ok(!MANIFEST.permissions.includes("identity.email"));
 });
 
 test("ping says which profile and browser this is and when the user last used it", async () => {
@@ -18,6 +19,7 @@ test("ping says which profile and browser this is and when the user last used it
   const { result } = await extension.send("ping");
   assert.equal(result.version, MANIFEST.version);
   assert.equal(result.profile, "me@example.com");
+  assert.equal(result.emailShared, true);
   assert.equal(result.browser, "Chrome");
   assert.ok(Math.abs(result.lastFocusedAt - Date.now()) < 5000, "a focused window at startup counts as just used");
   assert.deepEqual(extension.calls.find(([name]) => name === "identity.getProfileUserInfo")[1], { accountStatus: "ANY" });
@@ -34,6 +36,15 @@ test("ping gives an empty profile when the account cannot be read, and 0 when no
   const unfocused = loadExtension({ windows: [normalWindow(1, { focused: false })] });
   await settle();
   assert.equal((await unfocused.send("ping")).result.lastFocusedAt, 0);
+});
+
+test("with the email turned off in the popup, ping does not read it and says it was not shared", async () => {
+  const extension = loadExtension({ windows: [normalWindow(1)], emailGranted: false });
+  await settle();
+  const { result } = await extension.send("ping");
+  assert.equal(result.profile, "");
+  assert.equal(result.emailShared, false);
+  assert.equal(extension.calls.some(([name]) => name === "identity.getProfileUserInfo"), false, "Chrome is not asked for the email");
 });
 
 test("ping names Brave, Edge, Chromium and Chrome", async () => {

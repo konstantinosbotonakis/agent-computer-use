@@ -84,10 +84,11 @@ const HOST_FILES = JSON.parse(read("bin/agent-computer-use.mjs").match(/const HO
 
 // Each permission changes what Chrome asks users to accept and what the Chrome Web Store reviews.
 // Change this list only together with PRIVACY.md and docs/chrome-web-store.md, after review.
-const REVIEWED_PERMISSIONS = ["debugger", "identity", "identity.email", "nativeMessaging", "storage", "tabGroups", "tabs"];
+const REVIEWED_PERMISSIONS = ["debugger", "nativeMessaging", "storage", "tabGroups", "tabs"];
+// Optional permissions are asked for only when the user turns a feature on, in the popup.
+const REVIEWED_OPTIONAL_PERMISSIONS = ["identity", "identity.email"];
 const UNREVIEWED_MANIFEST_KEYS = [
   "host_permissions",
-  "optional_permissions",
   "optional_host_permissions",
   "content_scripts",
   "externally_connectable",
@@ -156,11 +157,12 @@ test("every file the extension manifest and its pages refer to exists", () => {
 
 test("the extension asks only for reviewed permissions, and the store listing justifies each one", () => {
   const manifest = readJson("extension/manifest.json");
-  const update = "Update REVIEWED_PERMISSIONS in test/project.test.mjs, PRIVACY.md and docs/chrome-web-store.md together, after review.";
+  const update = "Update REVIEWED_PERMISSIONS or REVIEWED_OPTIONAL_PERMISSIONS in test/project.test.mjs, PRIVACY.md and docs/chrome-web-store.md together, after review.";
   assert.deepEqual([...manifest.permissions].sort(), [...REVIEWED_PERMISSIONS].sort(), `The extension's permissions changed. ${update}`);
+  assert.deepEqual([...(manifest.optional_permissions ?? [])].sort(), [...REVIEWED_OPTIONAL_PERMISSIONS].sort(), `The extension's optional permissions changed. ${update}`);
   for (const key of UNREVIEWED_MANIFEST_KEYS) assert.equal(manifest[key], undefined, `The manifest gained "${key}". ${update}`);
   const listing = read("docs/chrome-web-store.md");
-  for (const permission of manifest.permissions) {
+  for (const permission of [...manifest.permissions, ...(manifest.optional_permissions ?? [])]) {
     assert.ok(listing.includes(`**${permission}:**`), `docs/chrome-web-store.md has no justification for the ${permission} permission`);
   }
 });

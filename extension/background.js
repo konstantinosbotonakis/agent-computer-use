@@ -479,18 +479,23 @@ function profileToken() {
   return profileTokenPromise;
 }
 
-// Tells an agent which profile this extension runs in. The email is empty when the profile is
-// not signed in to Chrome.
+// Tells an agent which profile this extension runs in. The account email is read only when the
+// user turned it on in the popup, which grants the optional identity permissions, and it is empty
+// when the profile is not signed in. emailShared tells the local program the same, so it leaves
+// out the account it could read from Chrome's own files.
 async function ping() {
+  let emailShared = false;
   let email = "";
   try {
-    ({ email = "" } = await chrome.identity.getProfileUserInfo({ accountStatus: "ANY" }));
+    emailShared = await chrome.permissions.contains({ permissions: ["identity", "identity.email"] });
+    if (emailShared) ({ email = "" } = await chrome.identity.getProfileUserInfo({ accountStatus: "ANY" }));
   } catch {
-    // Without the identity permission, or when Chrome cannot say, the profile has no name.
+    // When Chrome cannot say, the profile has no email.
   }
   return {
     version: chrome.runtime.getManifest().version,
     profile: email,
+    emailShared,
     label: await readLabel(),
     profileToken: await profileToken(),
     extensionId: chrome.runtime.id,

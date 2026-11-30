@@ -33,8 +33,8 @@ export function pingSocket(socketPath, timeoutMs = 1500) {
       try {
         const message = JSON.parse(buffered.slice(0, newline));
         if (message.error) throw new Error(message.error);
-        const { version = "", profile = "", label = "", browser = "", lastFocusedAt = 0, profileToken = "", extensionId = "" } = message.result ?? {};
-        finish(null, { socketPath, version, profile, label, browser, lastFocusedAt, profileToken, extensionId });
+        const { version = "", profile = "", emailShared = false, label = "", browser = "", lastFocusedAt = 0, profileToken = "", extensionId = "" } = message.result ?? {};
+        finish(null, { socketPath, version, profile, emailShared: emailShared === true, label, browser, lastFocusedAt, profileToken, extensionId });
       } catch (error) {
         finish(error);
       }

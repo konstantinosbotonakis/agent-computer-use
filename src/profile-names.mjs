@@ -91,8 +91,9 @@ function isPlace(where, userDataDirs) {
   );
 }
 
-// Adds profileName, and the account email when the profile has no other, to each host that sent a
-// token. Where a token was found is kept in cacheFile, so later runs read one file, not every profile.
+// Adds profileName, and the account email when the profile has no other and the user shared it in
+// the extension's popup (emailShared), to each host that sent a token. Where a token was found is
+// kept in cacheFile, so later runs read one file, not every profile.
 export function addProfileNames(hosts, { userDataDirs, cacheFile }) {
   if (!hosts.some((host) => host.profileToken && EXTENSION_ID.test(host.extensionId))) return hosts;
   const cache = readCache(cacheFile);
@@ -111,7 +112,7 @@ export function addProfileNames(hosts, { userDataDirs, cacheFile }) {
     }
     if (!where) return host;
     const { profileName, userName } = profileInfo(where, localStates);
-    return { ...host, profileName, profile: host.profile || userName };
+    return { ...host, profileName, profile: host.profile || (host.emailShared ? userName : "") };
   });
   if (changed) {
     try {

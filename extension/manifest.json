@@ -14,12 +14,14 @@
   },
   "permissions": [
     "debugger",
-    "identity",
-    "identity.email",
     "nativeMessaging",
     "storage",
     "tabGroups",
     "tabs"
+  ],
+  "optional_permissions": [
+    "identity",
+    "identity.email"
   ],
   "background": {
     "service_worker": "background.js"

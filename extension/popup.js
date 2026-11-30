@@ -4,6 +4,15 @@ const tabList = document.getElementById("tabs");
 const releaseButton = document.getElementById("release");
 const nameForm = document.getElementById("name");
 const labelInput = document.getElementById("label");
+const emailBox = document.getElementById("share-email");
+
+// The account email is an optional permission, off until the user ticks the box. Chrome asks the
+// user then, and clearing the box gives the permission back.
+const EMAIL_PERMISSIONS = { permissions: ["identity", "identity.email"] };
+
+async function showEmailChoice() {
+  emailBox.checked = await chrome.permissions.contains(EMAIL_PERMISSIONS);
+}
 
 async function render() {
   const status = await chrome.runtime.sendMessage({ type: "status" });
@@ -40,4 +49,13 @@ nameForm.addEventListener("submit", async (event) => {
   labelInput.value = label;
 });
 
+emailBox.addEventListener("change", async () => {
+  // request has to be the first thing the change handler awaits, while the click still counts as
+  // the user's own action.
+  if (emailBox.checked) await chrome.permissions.request(EMAIL_PERMISSIONS);
+  else await chrome.permissions.remove(EMAIL_PERMISSIONS);
+  await showEmailChoice();
+});
+
 render();
+showEmailChoice();

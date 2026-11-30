@@ -8,7 +8,8 @@ export const MANIFEST = JSON.parse(fs.readFileSync(fileURLToPath(new URL("../ext
 
 // Runs extension/background.js against a small fake of the chrome.* API, and plays the native
 // host: send() delivers a request and resolves with the extension's answer.
-export function loadExtension({ windows = [], email = "me@example.com", identityFails = false, brands, userAgent = "Mozilla/5.0 Chrome/130", brave, holdAttach = false, hold = [], ownBuildId = "" } = {}) {
+// emailGranted says whether the user turned on the account email in the popup.
+export function loadExtension({ windows = [], email = "me@example.com", emailGranted = true, identityFails = false, brands, userAgent = "Mozilla/5.0 Chrome/130", brave, holdAttach = false, hold = [], ownBuildId = "" } = {}) {
   const calls = [];
   // Objects made inside the extension's context have another Object prototype, so copy them.
   const record = (...call) => calls.push(JSON.parse(JSON.stringify(call)));
@@ -78,6 +79,9 @@ export function loadExtension({ windows = [], email = "me@example.com", identity
         if (identityFails) throw new Error("no identity permission");
         return { email, id: "1" };
       },
+    },
+    permissions: {
+      contains: async () => emailGranted,
     },
     debugger: {
       onEvent: event("debugger.event"),

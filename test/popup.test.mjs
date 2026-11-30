@@ -9,10 +9,13 @@ const POPUP_HTML = fs.readFileSync(fileURLToPath(new URL("../extension/popup.htm
 const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
 
 // Runs extension/popup.js against a small stand-in for the page's elements (there is no DOM library
-// here) and for chrome.runtime and chrome.tabs. status is what the background worker would say.
-function openPopup(status) {
+// here) and for chrome.runtime, chrome.tabs and chrome.permissions. status is what the background
+// worker would say. emailGranted is whether the email permission is held, and userAccepts is the
+// user's answer when Chrome asks for it.
+function openPopup(status, { emailGranted = false, userAccepts = true } = {}) {
   const handlers = {};
   const sent = [];
+  const permissions = { granted: emailGranted, calls: [] };
   const element = (id) => {
     const found = {
       id,
@@ -20,6 +23,7 @@ function openPopup(status) {
       className: "",
       hidden: false,
       value: "",
+      checked: false,
       children: [],
       addEventListener: (type, handler) => ((handlers[id] ??= {})[type] ??= []).push(handler),
       replaceChildren() {
@@ -43,12 +47,26 @@ function openPopup(status) {
       },
     },
     tabs: { get: async (tabId) => (tabId === 99 ? Promise.reject(new Error("gone")) : { id: tabId, title: `Tab ${tabId}`, url: `https://example.com/${tabId}` }) },
+    permissions: {
+      contains: async () => permissions.granted,
+      request: async (wanted) => {
+        permissions.calls.push(["request", JSON.parse(JSON.stringify(wanted))]);
+        permissions.granted = userAccepts;
+        return userAccepts;
+      },
+      remove: async (wanted) => {
+        permissions.calls.push(["remove", JSON.parse(JSON.stringify(wanted))]);
+        permissions.granted = false;
+        return true;
+      },
+    },
   };
   vm.runInNewContext(fs.readFileSync(POPUP, "utf8"), { document, chrome }, { filename: POPUP });
   return {
     elements,
     document,
     sent,
+    permissions,
     fire: async (id, type, event = { preventDefault() {} }) => {
       assert.ok(handlers[id]?.[type]?.length, `${id} has a ${type} handler`);
       for (const handler of handlers[id][type]) await handler(event);
@@ -138,4 +156,38 @@ test("while the user is typing in the name box, drawing the popup again does not
   popup.document.activeElement = null;
   await popup.fire("release", "click");
   assert.equal(popup.elements.label.value, "Saved name");
+});
+
+test("the email box starts off, and shows when the user has already turned the email on", async () => {
+  const off = openPopup(() => connected());
+  await settle();
+  assert.equal(off.elements["share-email"].checked, false);
+  const on = openPopup(() => connected(), { emailGranted: true });
+  await settle();
+  assert.equal(on.elements["share-email"].checked, true);
+});
+
+test("ticking the email box asks Chrome for the identity permissions, and stays off when the user declines", async () => {
+  const wanted = { permissions: ["identity", "identity.email"] };
+  const accepted = openPopup(() => connected());
+  await settle();
+  accepted.elements["share-email"].checked = true;
+  await accepted.fire("share-email", "change");
+  assert.deepEqual(accepted.permissions.calls, [["request", wanted]]);
+  assert.equal(accepted.elements["share-email"].checked, true);
+
+  const declined = openPopup(() => connected(), { userAccepts: false });
+  await settle();
+  declined.elements["share-email"].checked = true;
+  await declined.fire("share-email", "change");
+  assert.equal(declined.elements["share-email"].checked, false, "the box shows what Chrome holds");
+});
+
+test("clearing the email box gives the permissions back", async () => {
+  const popup = openPopup(() => connected(), { emailGranted: true });
+  await settle();
+  popup.elements["share-email"].checked = false;
+  await popup.fire("share-email", "change");
+  assert.deepEqual(popup.permissions.calls, [["remove", { permissions: ["identity", "identity.email"] }]]);
+  assert.equal(popup.elements["share-email"].checked, false);
 });
