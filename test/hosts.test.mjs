@@ -339,7 +339,7 @@ test("a host's marker file leads discoverHosts to its pipe, and what the file ho
     return pipe;
   };
 
-  const hosts = await discoverHosts({ ...state, pipePath });
+  const hosts = await discoverHosts({ ...state, platform: "win32", pipePath });
   assert.deepEqual(
     hosts.map(({ socketPath, profile, id }) => [socketPath, profile, id]),
     [[pipe, "work@example.com", "chrome:work@example.com"]],
@@ -367,7 +367,7 @@ test("a marker whose pipe is gone is deleted when its process is gone, and only 
     return nobody;
   };
 
-  assert.deepEqual(await discoverHosts({ ...state, pipePath }), []);
+  assert.deepEqual(await discoverHosts({ ...state, platform: "win32", pipePath }), []);
   assert.deepEqual([...asked].sort(), [dead, process.pid].sort(), "only names that are a process id lead anywhere");
   assert.equal(fs.existsSync(path.join(state.hostsDir, files.dead)), false, "left by a host that died");
   for (const keep of ["alive", "notAPid", "partlyNumber", "otherSuffix"]) {
@@ -381,7 +381,7 @@ test("the old broker pipe is used only when no host has a marker of its own, and
   await state.listen(broker, { version: "0.2.1" });
   const pipe = fakeEndpoint(state, "new");
   await state.listen(pipe, { version: "0.3.0", profile: "me@example.com", browser: "Chrome", lastFocusedAt: 1 });
-  const options = { ...state, legacySocket: broker, pipePath: (pid) => (pid === process.pid ? pipe : fakeEndpoint(state, "gone")) };
+  const options = { ...state, platform: "win32", legacySocket: broker, pipePath: (pid) => (pid === process.pid ? pipe : fakeEndpoint(state, "gone")) };
 
   assert.deepEqual((await discoverHosts(options)).map((found) => found.socketPath), [broker], "with no marker, the old broker answers");
 
@@ -394,3 +394,14 @@ test("the old broker pipe is used only when no host has a marker of its own, and
   assert.deepEqual((await discoverHosts(options)).map((found) => found.socketPath), [pipe], "a host with a marker hides the old broker");
 });
 
+
+test("a .pipe file is a host's marker only on Windows, and is left alone anywhere else", async (t) => {
+  const state = tempState(t);
+  const marker = path.join(state.hostsDir, `${await deadProcessId()}.pipe`);
+  fs.writeFileSync(marker, "");
+  const pipePath = () => {
+    throw new Error("a marker led somewhere on a system that has none");
+  };
+  for (const platform of ["linux", "darwin"]) assert.deepEqual(await discoverHosts({ ...state, platform, pipePath }), []);
+  assert.equal(fs.existsSync(marker), true, "not deleted, though its process is gone");
+});

@@ -135,8 +135,12 @@ server.on("error", (error) => {
 // before the socket exists, so a host that is told to stop the moment its socket appears still
 // removes it. A pipe goes away with the process, so there is only the marker to remove.
 process.on("exit", () => {
-  fs.rmSync(hostFile, { force: true });
-  if (!WINDOWS) fs.rmSync(buildPath, { force: true });
+  try {
+    fs.rmSync(hostFile, { force: true });
+    if (!WINDOWS) fs.rmSync(buildPath, { force: true });
+  } catch {
+    // The host is stopping, and a file it cannot remove is left for an agent to find stale and delete.
+  }
 });
 for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(signal, () => process.exit(0));
 

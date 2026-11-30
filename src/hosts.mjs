@@ -70,11 +70,13 @@ function ownerIsGone(file) {
 //
 // On Windows a host's pipe is not a file, so the host leaves <pid>.pipe, and the pipe to connect to
 // is the one pipePath makes from that process id. The marker is deleted like a socket would be.
+// Only Windows hosts leave markers, so a file with that name anywhere else is not one and is left alone.
 export async function discoverHosts({
   hostsDir = HOSTS_DIR,
   legacySocket = BROKER_SOCKET,
   timeoutMs = 1500,
-  pipePath = (pid) => hostSocketPath(STATE_DIR, pid, "win32"),
+  platform = process.platform,
+  pipePath = (pid) => hostSocketPath(STATE_DIR, pid, platform),
   userDataDirs = browserDataDirectories(),
   profileCache = path.join(STATE_DIR, "profile-cache.json"),
 } = {}) {
@@ -82,7 +84,7 @@ export async function discoverHosts({
     try {
       return fs
         .readdirSync(hostsDir)
-        .filter((name) => name.endsWith(".sock") || (name.endsWith(".pipe") && pidOf(name) !== null))
+        .filter((name) => name.endsWith(".sock") || (platform === "win32" && name.endsWith(".pipe") && pidOf(name) !== null))
         .sort()
         .map((name) => path.join(hostsDir, name));
     } catch {
@@ -115,7 +117,9 @@ export async function discoverHosts({
   }
   const hosts = (await Promise.all(hostFilesIn().map(probe))).filter(Boolean);
   // The legacy socket is a file on macOS and Linux and a named pipe on Windows, where fs cannot say
-  // whether it exists. Connecting says it, and a socket that is not there is nothing to delete.
+  // whether it exists. Connecting says it, and a socket that is not there is nothing to delete. A
+  // host from 0.2.2, the release with Windows support, listens on that pipe until Chrome starts a new
+  // one, so it is still looked for there.
   if (hosts.length === 0 && hostFilesIn().length === 0) {
     const legacy = await probe(legacySocket);
     if (legacy) hosts.push(legacy);

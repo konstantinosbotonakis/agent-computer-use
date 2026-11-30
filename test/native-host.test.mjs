@@ -365,6 +365,7 @@ test("a host that takes the Windows branches leaves a marker for its pipe and no
   const options = {
     hostsDir: path.join(stateDir, "hosts"),
     legacySocket: brokerSocketPath(stateDir),
+    platform: "win32",
     pipePath: (pid) => path.join(pipes, hostSocketPath(stateDir, pid, "win32")),
     userDataDirs: [],
     profileCache: path.join(stateDir, "profile-cache.json"),
