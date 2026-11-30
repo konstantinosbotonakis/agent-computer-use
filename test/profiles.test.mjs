@@ -82,7 +82,8 @@ test("the MCP server finds each profile's host, uses the newest, and honours AGE
   assert.match((await moving.callTool("profile_use", { match: "chrome" })).content[0].text, /^You are already working in work@example\.com in Chrome/);
   const missing = await moving.callTool("profile_use", { match: "firefox" });
   assert.equal(missing.isError, true);
-  assert.match(missing.content[0].text, /"firefox".*chrome:work@example\.com.*brave:home@example\.com/s);
+  // The profiles are listed in the order of their host files, which are process ids, so the order varies.
+  for (const expected of [/"firefox"/, /chrome:work@example\.com/, /brave:home@example\.com/]) assert.match(missing.content[0].text, expected);
   assert.match((await moving.callTool("tabs_list")).content[0].text, /a tab in work@example\.com/, "a failed switch changes nothing");
 
   // tab_open can name the profile too. The pretend extension fails the open, saying where it landed.
