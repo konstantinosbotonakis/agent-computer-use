@@ -226,3 +226,22 @@ test("a cache that is not an object, and tokens named like object properties, ar
   assert.equal(Object.prototype.polluted, undefined);
   assert.equal(addProfileNames([reported("__proto__")], options)[0].profileName, "Your Chrome", "and the cache works the second time");
 });
+
+test("on Windows browserDataDirectories looks in the local app data folder, whatever the user's home is", (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "acu-home-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  assert.deepEqual(browserDataDirectories({ home, platform: "win32", localAppData: null }), []);
+  const localAppData = path.join(home, "somewhere else");
+  for (const folder of ["Google/Chrome/User Data", "Microsoft/Edge/User Data", "BraveSoftware/Brave-Browser/User Data"]) fs.mkdirSync(path.join(localAppData, folder), { recursive: true });
+  assert.deepEqual(
+    browserDataDirectories({ home, platform: "win32", localAppData }).map((directory) => path.relative(localAppData, directory).replaceAll("\\", "/")),
+    ["Google/Chrome/User Data", "BraveSoftware/Brave-Browser/User Data", "Microsoft/Edge/User Data"],
+  );
+  // With no LOCALAPPDATA, Windows keeps browsers under AppData\Local in the user's folder, and not in Linux's .config.
+  fs.mkdirSync(path.join(home, "AppData", "Local", "Chromium", "User Data"), { recursive: true });
+  fs.mkdirSync(path.join(home, ".config", "chromium"), { recursive: true });
+  assert.deepEqual(
+    browserDataDirectories({ home, platform: "win32", localAppData: null }).map((directory) => path.relative(home, directory).replaceAll("\\", "/")),
+    ["AppData/Local/Chromium/User Data"],
+  );
+});

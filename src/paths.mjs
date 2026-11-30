@@ -53,20 +53,41 @@ const VERSIONED_NODE_FOLDERS = [
 ];
 
 // The folder each Chromium-based browser keeps its profiles in, for the browsers that are installed.
-// install registers the native host in each, and the profile names are read from them.
-export function browserDataDirectories({ home = os.homedir(), platform = process.platform } = {}) {
-  const directories =
-    platform === "darwin"
+// On macOS and Linux install registers the native host in each, and the profile names are read from
+// them. On Windows install registers the host in the registry, and only the profile names come from
+// these folders, which are under %LOCALAPPDATA%.
+export function browserDataDirectories({
+  home = os.homedir(),
+  platform = process.platform,
+  localAppData = process.env.LOCALAPPDATA,
+} = {}) {
+  const [root, directories] =
+    platform === "win32"
       ? [
-          "Library/Application Support/Google/Chrome",
-          "Library/Application Support/Google/Chrome Beta",
-          "Library/Application Support/Google/Chrome Canary",
-          "Library/Application Support/Chromium",
-          "Library/Application Support/BraveSoftware/Brave-Browser",
-          "Library/Application Support/Microsoft Edge",
+          localAppData ?? path.join(home, "AppData", "Local"),
+          [
+            "Google/Chrome/User Data",
+            "Google/Chrome Beta/User Data",
+            "Google/Chrome SxS/User Data",
+            "Chromium/User Data",
+            "BraveSoftware/Brave-Browser/User Data",
+            "Microsoft/Edge/User Data",
+          ],
         ]
-      : [".config/google-chrome", ".config/google-chrome-beta", ".config/chromium", ".config/BraveSoftware/Brave-Browser", ".config/microsoft-edge"];
-  return directories.map((directory) => path.join(home, directory)).filter((directory) => fs.existsSync(directory));
+      : platform === "darwin"
+        ? [
+            home,
+            [
+              "Library/Application Support/Google/Chrome",
+              "Library/Application Support/Google/Chrome Beta",
+              "Library/Application Support/Google/Chrome Canary",
+              "Library/Application Support/Chromium",
+              "Library/Application Support/BraveSoftware/Brave-Browser",
+              "Library/Application Support/Microsoft Edge",
+            ],
+          ]
+        : [home, [".config/google-chrome", ".config/google-chrome-beta", ".config/chromium", ".config/BraveSoftware/Brave-Browser", ".config/microsoft-edge"]];
+  return directories.map((directory) => path.join(root, directory)).filter((directory) => fs.existsSync(directory));
 }
 
 // Quotes text for /bin/sh. Inside single quotes nothing is special except the quote itself.
