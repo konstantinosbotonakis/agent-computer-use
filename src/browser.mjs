@@ -26,6 +26,10 @@ const SNAPSHOT_MAX_LENGTH = 40_000;
 const FIND_LIMIT = 50;
 // A drag moves the pointer in this many steps, so a page that follows the pointer sees it move.
 const DRAG_STEPS = 5;
+// The drop of an HTML drag carries what the drag held, and one message to Chrome can carry at most a
+// megabyte. A drag that holds more, such as a big text/html copy of a selection, keeps the formats
+// that fit in this many bytes.
+const DRAG_DATA_LIMIT = 800_000;
 // A recording keeps at most this many frames, and this many bytes of them, so a long one, or one of a
 // very big viewport, does not fill the memory.
 const MAX_RECORDING_FRAMES = 300;
@@ -106,6 +110,18 @@ function truncate(text, limit) {
 }
 
 const megabytes = (bytes) => `${(bytes / 1_000_000).toFixed(1)} MB`;
+
+function fitDragData(data) {
+  const items = [];
+  let size = 0;
+  for (const item of data.items ?? []) {
+    const itemSize = Buffer.byteLength(JSON.stringify(item));
+    if (size + itemSize > DRAG_DATA_LIMIT) continue;
+    items.push(item);
+    size += itemSize;
+  }
+  return { ...data, items };
+}
 
 // Chrome does not say where it saved a download, so look in the Downloads folder, where it saves unless
 // the user chose another folder. When the name was taken, Chrome adds " (1)", " (2)" and so on. Only a
@@ -189,6 +205,7 @@ class TabState {
   networkRequests = new Map(); // request id -> summary
   downloads = new Map(); // download id -> { file, url, state, receivedBytes, totalBytes, startedAt }
   navigationWaits = new Set(); // navigations that a tool is waiting to see finish
+  uploads = Promise.resolve(); // the latest upload_file, which the next one waits for
 }
 
 // Tab-level browser actions for one agent, built on the native host bridge.
@@ -383,7 +400,7 @@ export class Browser {
       // Chrome forgets a viewport size when the debugger detaches.
       if (state.viewport) await this.#applyViewport(tabId, state);
     }
-    if (!anySite && state.url !== undefined && !siteAllowed(state.url, this.#sites)) {
+    if (!anySite && !this.#onSite(state)) {
       throw new Error(`Tab ${tabId} shows ${state.url.slice(0, 200)}, which is not on one of the sites in AGENT_COMPUTER_USE_SITES (${this.#sites.join(", ")}). Navigate back to one of them, or close the tab.`);
     }
     if (state.dialog && !allowDialog) {
@@ -541,9 +558,13 @@ export class Browser {
   }
 
   // Describes the page after an action. A dialog the action opened blocks page scripts, so it
-  // is reported instead.
+  // is reported instead. An action that led off the sites in AGENT_COMPUTER_USE_SITES gets only
+  // the address it led to, so nothing of that page reaches the agent.
   async #summary(tabId, prefix) {
     const state = this.#state(tabId);
+    if (!this.#onSite(state)) {
+      return `${prefix}\nThe tab went to ${state.url.slice(0, 200)}, which is not on one of the sites in AGENT_COMPUTER_USE_SITES (${this.#sites.join(", ")}). Navigate back to one of them, or close the tab.`;
+    }
     await this.#recordFrame(tabId, state);
     const dialogNote = () => `${prefix}\nThe page opened a JavaScript ${state.dialog.type}: "${state.dialog.message}". Answer it with handle_dialog.`;
     if (state.dialog) return dialogNote();
@@ -637,6 +658,11 @@ export class Browser {
 
   #notASite(url) {
     return `${url.slice(0, 200)} is not on one of the sites in AGENT_COMPUTER_USE_SITES (${this.#sites.join(", ")}).`;
+  }
+
+  // Whether the tab's page, once known, is on one of the sites agents may use.
+  #onSite(state) {
+    return state.url === undefined || siteAllowed(state.url, this.#sites);
   }
 
   async snapshot(tabId) {
@@ -800,8 +826,13 @@ export class Browser {
       // The handed-over drag arrives as an event.
       await sleep(100);
       if (state.dragData) {
-        for (const type of ["dragEnter", "dragOver", "drop"]) {
-          await this.cdp(tabId, "Input.dispatchDragEvent", { type, x: end.x, y: end.y, data: state.dragData });
+        const data = fitDragData(state.dragData);
+        try {
+          for (const type of ["dragEnter", "dragOver", "drop"]) await this.cdp(tabId, "Input.dispatchDragEvent", { type, x: end.x, y: end.y, data });
+        } catch (error) {
+          // The page would go on waiting for the drop.
+          await this.cdp(tabId, "Input.dispatchDragEvent", { type: "dragCancel", x: end.x, y: end.y, data: { items: [], dragOperationsMask: data.dragOperationsMask } }).catch(() => {});
+          throw error;
         }
       } else {
         await mouse("mouseReleased", end, { buttons: 0, clickCount: 1 });
@@ -826,6 +857,15 @@ export class Browser {
       total += stat.size;
     }
     if (total > MAX_UPLOAD_BYTES) throw new Error(`The files come to ${megabytes(total)}, more than the ${megabytes(MAX_UPLOAD_BYTES)} one upload can take.`);
+    // Two uploads at once would share the page's note of the chosen input and of the parts received
+    // so far, so they take turns.
+    const state = this.#state(tabId);
+    const upload = state.uploads.then(() => this.#upload(tabId, { ref, paths }));
+    state.uploads = upload.catch(() => {});
+    return upload;
+  }
+
+  async #upload(tabId, { ref, paths }) {
     await this.#ready(tabId);
     await this.#runInPage(tabId, chooseFileInput, { ref, count: paths.length });
     for (const file of paths) {
@@ -869,9 +909,14 @@ export class Browser {
     state.recording = null;
     if (!frames.length) throw new Error("No frame could be captured, so there is nothing to save.");
     const delays = frames.map((frame, index) => (index + 1 < frames.length ? Math.min(3000, Math.max(500, frames[index + 1].at - frame.at)) : 2000));
-    const file = path.join(os.tmpdir(), `agent-computer-use-tab-${tabId}-${new Date().toISOString().replace(/[:.]/g, "-")}.png`);
-    fs.writeFileSync(file, animatedPng(frames.map(({ png }, index) => ({ png, delayMs: delays[index] }))));
-    const note = missed ? ` ${missed} frames were left out: the page was a different size, a dialog was open, or the recording was full (${MAX_RECORDING_FRAMES} frames or ${megabytes(MAX_RECORDING_BYTES)}).` : "";
+    // A folder of its own, made with a random name and for this user only, so nobody else can put a
+    // file or a link where the recording goes.
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), "agent-computer-use-"));
+    const file = path.join(folder, `tab-${tabId}-${new Date().toISOString().replace(/[:.]/g, "-")}.png`);
+    fs.writeFileSync(file, animatedPng(frames.map(({ png }, index) => ({ png, delayMs: delays[index] }))), { flag: "wx", mode: 0o600 });
+    const note = missed
+      ? ` ${missed} frames were left out: the page was a different size, a dialog was open, the tab was on a site outside AGENT_COMPUTER_USE_SITES, or the recording was full (${MAX_RECORDING_FRAMES} frames or ${megabytes(MAX_RECORDING_BYTES)}).`
+      : "";
     return `Saved ${frames.length} frames as an animated PNG at ${file}. Browsers and image viewers play it like a GIF.${note}`;
   }
 
@@ -879,7 +924,7 @@ export class Browser {
   async #recordFrame(tabId, state) {
     const recording = state.recording;
     if (!recording) return;
-    if (state.dialog || recording.frames.length >= MAX_RECORDING_FRAMES) {
+    if (state.dialog || !this.#onSite(state) || recording.frames.length >= MAX_RECORDING_FRAMES) {
       recording.missed++;
       return;
     }

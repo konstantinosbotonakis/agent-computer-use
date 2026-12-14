@@ -158,7 +158,7 @@ export function snapshotPage({ maxLength, find, read }) {
   function nameOf(element, role) {
     const label = labelOf(element);
     if (label) return label;
-    if (element.labels?.length) return clean([...element.labels].map(textOf).join(" "), 120);
+    if (element.labels?.length) return clean([...element.labels].map((label) => textOf(label)).join(" "), 120);
     if (role === "img") return clean(element.getAttribute("alt") ?? element.getAttribute("aria-label"), 120);
     if (["textbox", "searchbox", "combobox", "spinbutton", "listbox"].includes(role)) {
       return clean(element.getAttribute("placeholder") ?? element.getAttribute("title"), 120);

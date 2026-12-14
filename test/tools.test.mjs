@@ -34,9 +34,14 @@ test("AGENT_COMPUTER_USE_SITES lists sites, and a site includes its subdomains",
 test("with sites set, tools refuse other sites, and navigate leads a tab back", async () => {
   let attaches = 0;
   const history = { currentIndex: 1, entries: [{ id: 1, url: "https://other.test/before" }, { id: 2, url: "https://example.com/" }, { id: 3, url: "https://example.com/next" }] };
+  // Chrome reports where the tab went, as it would.
+  const navigated = ({ url }) => {
+    broker.cdpEvent(5, "Page.frameNavigated", mainFrame(url));
+    return { frameId: "main-frame" };
+  };
   const broker = createFakeBroker({
     ops: { "tabs.attach": () => ({ fresh: attaches++ === 0 }) },
-    cdp: { "Page.getFrameTree": { frameTree: { frame: { id: "main-frame", url: "https://example.com/" } } }, "Page.navigate": { frameId: "main-frame" }, "Page.getNavigationHistory": history },
+    cdp: { "Page.getFrameTree": { frameTree: { frame: { id: "main-frame", url: "https://example.com/" } } }, "Page.navigate": navigated, "Page.getNavigationHistory": history },
   });
   const browser = new Browser(broker, { sites: ["example.com"] });
   await assert.rejects(browser.openTab({ url: "https://other.test/", group: "Task" }), /https:\/\/other\.test\/ is not on one of the sites in AGENT_COMPUTER_USE_SITES \(example\.com\)/);
@@ -52,6 +57,88 @@ test("with sites set, tools refuse other sites, and navigate leads a tab back", 
   assert.equal(broker.commands("Page.reload").length, 0);
   await assert.rejects(browser.navigate(5, { url: "https://other.test/more" }), /not on one of the sites/);
   assert.match(await browser.navigate(5, { url: "https://example.com/home" }), /Page:/, "navigate may lead it back");
+});
+
+test("an action that leads off the allowed sites reports only where it went", async () => {
+  const broker = createFakeBroker({
+    cdp: {
+      "Page.getFrameTree": { frameTree: { frame: { id: "main-frame", url: "https://example.com/" } } },
+      // The allowed page redirects to another site.
+      "Page.navigate": () => {
+        broker.cdpEvent(5, "Page.frameNavigated", mainFrame("https://other.test/landing"));
+        return { frameId: "main-frame" };
+      },
+    },
+  });
+  const browser = new Browser(broker, { sites: ["example.com"] });
+  await browser.claimTab(5);
+  await browser.recording(5, { action: "start" });
+  const evaluations = broker.commands("Runtime.evaluate").length;
+  const screenshots = broker.commands("Page.captureScreenshot").length;
+  assert.equal(
+    await browser.navigate(5, { url: "https://example.com/go" }),
+    "Navigation finished.\nThe tab went to https://other.test/landing, which is not on one of the sites in AGENT_COMPUTER_USE_SITES (example.com). Navigate back to one of them, or close the tab.",
+  );
+  assert.equal(broker.commands("Runtime.evaluate").length, evaluations, "nothing of the page was read");
+  assert.equal(broker.commands("Page.captureScreenshot").length, screenshots, "or recorded");
+});
+
+// A page whose drag Chrome hands over with data, and whose page functions answer by name.
+function dragBroker(data, cdp = {}) {
+  const broker = createFakeBroker({
+    cdp: {
+      "Runtime.evaluate": ({ expression }) => ({ result: { value: expression.startsWith("(function locateElement") ? { x: 10, y: 20 } : { title: "T", url: "https://example.com/" } } }),
+      "Input.dispatchMouseEvent": ({ type, buttons }) => {
+        if (type === "mouseMoved" && buttons === 1) broker.cdpEvent(5, "Input.dragIntercepted", { data });
+        return {};
+      },
+      ...cdp,
+    },
+  });
+  return broker;
+}
+
+test("a drag that holds more than one message can carry drops with the formats that fit", async () => {
+  const data = { items: [{ mimeType: "text/plain", data: "card-7" }, { mimeType: "text/html", data: "x".repeat(900_000) }], dragOperationsMask: 1 };
+  const broker = dragBroker(data);
+  const browser = new Browser(broker);
+  await browser.claimTab(5);
+  await browser.drag(5, { from: "e1", to: "e2" });
+  const drops = broker.commands("Input.dispatchDragEvent").map(([, params]) => params);
+  assert.deepEqual(drops.map(({ type }) => type), ["dragEnter", "dragOver", "drop"]);
+  assert.deepEqual(drops[2].data, { items: [{ mimeType: "text/plain", data: "card-7" }], dragOperationsMask: 1 });
+});
+
+test("a drop that fails cancels the drag, so the page does not wait for it, and gives the drag back to Chrome", async () => {
+  const broker = dragBroker({ items: [{ mimeType: "text/plain", data: "card-7" }], dragOperationsMask: 1 }, {
+    "Input.dispatchDragEvent": ({ type }) => {
+      if (type === "drop") throw new Error("Chrome refused the drop");
+      return {};
+    },
+  });
+  const browser = new Browser(broker);
+  await browser.claimTab(5);
+  await assert.rejects(browser.drag(5, { from: "e1", to: "e2" }), /refused the drop/);
+  assert.deepEqual(broker.commands("Input.dispatchDragEvent").map(([, { type }]) => type), ["dragEnter", "dragOver", "drop", "dragCancel"]);
+  assert.deepEqual(broker.commands("Input.setInterceptDrags").at(-1), ["Input.setInterceptDrags", { enabled: false }]);
+});
+
+test("two uploads to one tab take turns, so their files do not mix", async () => {
+  const folder = fs.mkdtempSync(path.join(TEMP_ROOT, "acu-upload-"));
+  try {
+    const files = ["a.txt", "b.txt"].map((name) => path.join(folder, name));
+    for (const file of files) fs.writeFileSync(file, file);
+    const broker = createFakeBroker();
+    const browser = new Browser(broker);
+    await browser.claimTab(5);
+    const before = broker.commands("Runtime.evaluate").length;
+    await Promise.all(files.map((file) => browser.uploadFile(5, { paths: [file] })));
+    const order = broker.commands("Runtime.evaluate").slice(before).map(([, { expression }]) => expression.match(/^\(function (\w+)/)[1]);
+    const one = ["chooseFileInput", "receiveFilePart", "putChosenFiles", "describePage"];
+    assert.deepEqual(order, [...one, ...one]);
+  } finally {
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
 });
 
 test("an extension older than the MCP server says to run install again", async () => {

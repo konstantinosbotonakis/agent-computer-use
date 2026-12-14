@@ -35,6 +35,10 @@ test("find lists the elements with a role and a name, and its references work wi
   assert.equal(await evaluate("document.title"), "saved");
 
   assert.match(await browser.find(tab, { name: "email" }), /- textbox "Email" \[ref=e\d+\]/, "by label");
+  await open(`<label for="first">First<br>name</label><input id="first">`);
+  assert.match(await browser.find(tab, { name: "first name" }), /- textbox "First name" \[ref=e\d+\]/, "a label with a line break in it");
+  await open(`<button onclick="document.title='saved'">Save draft</button><button>Cancel</button>
+    <label>Email <input id="email"></label><input placeholder="Search the shop"><h2>Saved items</h2>`);
   assert.match(await browser.find(tab, { name: "search the" }), /- textbox "Search the shop" \[ref=e\d+\]/, "by placeholder");
   assert.match(await browser.find(tab, { role: "heading", name: "saved" }), /- heading "Saved items" \[level=2\]/);
   assert.equal(await browser.find(tab, { role: "checkbox" }), "Nothing on the page has role checkbox. Take a snapshot to see what there is.");
@@ -199,6 +203,8 @@ test("recording saves the actions as an animated PNG that a browser can play", {
   const file = saved.match(/at (\S+\.png)\./)[1];
   try {
     assert.match(saved, /^Saved 4 frames as an animated PNG at /);
+    assert.match(path.basename(path.dirname(file)), /^agent-computer-use-.{6}$/, "in a folder of its own, with a random name");
+    if (process.platform !== "win32") assert.equal(fs.statSync(file).mode & 0o777, 0o600, "for this user only");
     const png = fs.readFileSync(file);
     const chunks = [];
     for (let offset = 8; offset < png.length; offset += 12 + png.readUInt32BE(offset)) {
@@ -210,7 +216,7 @@ test("recording saves the actions as an animated PNG that a browser can play", {
     await open(`<img id="replay" src="data:image/png;base64,${png.toString("base64")}">`, { pathname: "/replay" });
     assert.deepEqual(await evaluate("replay.decode().then(() => [replay.naturalWidth > 0, replay.naturalHeight > 0])"), [true, true]);
   } finally {
-    fs.rmSync(file, { force: true });
+    fs.rmSync(path.dirname(file), { recursive: true, force: true });
   }
   await assert.rejects(browser.recording(tab, { action: "stop" }), /is not being recorded/);
 });
