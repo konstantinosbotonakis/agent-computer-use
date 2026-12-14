@@ -54,12 +54,11 @@ export async function startMcpServer() {
   function tool(name, description, inputSchema, run) {
     server.registerTool(name, { description, inputSchema }, async (args) => {
       try {
-        const result = await run(args);
+        // Each tool call on a tab is counted, so the debugger is let go of only when none is under way.
+        const result = typeof args?.tabId === "number" ? await browser.during(args.tabId, () => run(args)) : await run(args);
         return typeof result === "string" ? textResult(result) : result;
       } catch (error) {
         return errorResult(error);
-      } finally {
-        if (typeof args?.tabId === "number") browser.idle(args.tabId);
       }
     });
   }

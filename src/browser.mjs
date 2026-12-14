@@ -203,6 +203,7 @@ export class Browser {
   #stopped = new Map(); // tab id -> why the agent lost the tab, until it claims the tab again
   #sites; // the sites agents may use, or null for all
   #removeExtensionFrames;
+  #calls = new Map(); // tab id -> tool calls under way on it
 
   // claim and evaluate say whether the tab_claim and evaluate tools are on, so that what Browser tells
   // an agent never sends it to a tool it does not have. sites is the list from parseSites.
@@ -434,11 +435,26 @@ export class Browser {
     this.#requireSite(tabId, state);
   }
 
-  // After each tool call. When nothing needs the debugger until the next one, the extension detaches
-  // it soon, which takes Chrome's debugging bar away: the snapshot's references live outside it, and
-  // no viewport or recording holds it. (The bar would come and go with the debugger, changing the
-  // size of the page between the frames of a recording.)
-  idle(tabId) {
+  // Runs one tool call on a tab. When the last call under way on the tab ends and nothing needs the
+  // debugger until the next one, the extension is asked to detach it soon, which takes Chrome's
+  // debugging bar away: the snapshot's references live outside it, and no viewport or recording
+  // holds it. (The bar would come and go with the debugger, changing the size of the page between
+  // the frames of a recording.) A call that is still under way, such as a long upload, may need it.
+  async during(tabId, run) {
+    this.#calls.set(tabId, (this.#calls.get(tabId) ?? 0) + 1);
+    try {
+      return await run();
+    } finally {
+      const left = this.#calls.get(tabId) - 1;
+      if (left) this.#calls.set(tabId, left);
+      else {
+        this.#calls.delete(tabId);
+        this.#idle(tabId);
+      }
+    }
+  }
+
+  #idle(tabId) {
     const state = this.#tabs.get(tabId);
     if (!state?.pageScriptsWithoutDebugger || state.viewport || state.recording) return;
     this.#broker.request("tabs.idle", { tabId }).catch(() => {});

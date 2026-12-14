@@ -276,7 +276,7 @@ test("without site access, or with an older extension, page scripts run through 
     await browser.snapshot(5);
     assert.ok(broker.operations("tabs.attach").length > 0);
     assert.deepEqual(pageCall(broker.commands("Runtime.evaluate").at(-1)[1].expression), { name: "snapshotPage", args: { maxLength: 40000 }, sites: null });
-    browser.idle(5);
+    await browser.during(5, async () => {});
     assert.equal(broker.operations("tabs.idle").length, 0, "the references live in the debugger's world");
   }
 });
@@ -286,26 +286,26 @@ test("idle lets the debugger go soon only when the page scripts ran without it, 
   const broker = createFakeBroker({ ops: { "page.run": ({ args: call }) => (ran ? { ran: true, value: pageAnswers(call.name, call.args), url: "https://example.com/" } : { ran: false, reason: "site access" }) } });
   const browser = new Browser(broker);
   const idles = () => broker.operations("tabs.idle").length;
-  browser.idle(5);
+  await browser.during(5, async () => {});
   assert.equal(idles(), 0, "a tab it knows nothing about");
   await browser.claimTab(5);
-  browser.idle(5);
+  await browser.during(5, async () => {});
   assert.deepEqual(broker.operations("tabs.idle"), [{ tabId: 5 }]);
 
   await browser.setViewport(5, { width: 390, height: 844 });
-  browser.idle(5);
+  await browser.during(5, async () => {});
   assert.equal(idles(), 1, "the viewport needs the debugger");
   await browser.setViewport(5, {});
   await browser.recording(5, { action: "start" });
-  browser.idle(5);
+  await browser.during(5, async () => {});
   assert.equal(idles(), 1, "the bar coming and going would change the size of the frames");
   await browser.recording(5, { action: "stop" }).catch(() => {});
-  browser.idle(5);
+  await browser.during(5, async () => {});
   assert.equal(idles(), 2);
 
   ran = false;
   await browser.snapshot(5);
-  browser.idle(5);
+  await browser.during(5, async () => {});
   assert.equal(idles(), 2);
 });
 
@@ -326,6 +326,22 @@ test("an agent whose references are in the other script world, after site access
     await browser.snapshot(5);
     await assert.rejects(browser.click(5, { ref: "e1" }), (error) => !/another script world|reset/.test(error.message), "a new snapshot is in the new world");
   }
+});
+
+test("the debugger is let go of only once the last tool call under way on the tab has ended", async () => {
+  const broker = siteAccessBroker(pageAnswers);
+  const browser = new Browser(broker);
+  await browser.during(5, () => browser.claimTab(5));
+  assert.equal(broker.operations("tabs.idle").length, 1);
+  let finishUpload;
+  const upload = browser.during(5, () => new Promise((resolve) => (finishUpload = resolve)));
+  await browser.during(5, () => browser.snapshot(5));
+  assert.equal(broker.operations("tabs.idle").length, 1, "an upload is still going on");
+  finishUpload("done");
+  assert.equal(await upload, "done");
+  assert.equal(broker.operations("tabs.idle").length, 2);
+  await assert.rejects(browser.during(5, () => Promise.reject(new Error("failed"))), /failed/);
+  assert.equal(broker.operations("tabs.idle").length, 3, "a call that failed counts as ended");
 });
 
 test("references in the extension's world survive the debugger attaching again", async () => {
