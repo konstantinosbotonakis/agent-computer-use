@@ -161,10 +161,10 @@ export async function startMcpServer() {
 
   tool(
     "find",
-    "Find elements by role, by name, or both, and get their [ref=eN] references, without reading the whole page. The name is what a snapshot shows: a control's label, placeholder or text, matched as part of it and regardless of case. The references replace those of earlier snapshots.",
+    "Find elements by role, by name, or both, and get their [ref=eN] references, without reading the whole page. The name is what a snapshot shows: a control's label, placeholder or text, matched as part of it and regardless of case. Containers such as a dialog or a list go by the name the page gave them (aria-label). Controls get the references a snapshot gives them, so a snapshot's references keep working, and other matches get new ones, for page_text and screenshot.",
     {
       tabId,
-      role: z.string().optional().describe('Role as a snapshot shows it, for example "button", "link", "textbox", "checkbox", "combobox" or "heading".'),
+      role: z.string().optional().describe('Role as a snapshot shows it, for example "button", "link", "textbox", "checkbox", "combobox", "heading" or "dialog".'),
       name: z.string().optional().describe('Part of the name, for example "save" or "email".'),
     },
     ({ tabId, role, name }) => {
@@ -233,7 +233,7 @@ export async function startMcpServer() {
   if (uploadAllowed) {
     tool(
       "upload_file",
-      "Put local files in a file input, as if the user had chosen them in the file picker, which agents cannot use. ref can be the input, or the button or label that opens it. Leave it out when the page has one file input.",
+      "Put local files in a file input, as if the user had chosen them in the file picker, which agents cannot use. ref can be the input, its label, or an element that contains it. Leave it out when the page has one file input.",
       {
         tabId,
         ref: ref.optional(),

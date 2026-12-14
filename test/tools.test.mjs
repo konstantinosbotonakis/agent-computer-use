@@ -33,9 +33,10 @@ test("AGENT_COMPUTER_USE_SITES lists sites, and a site includes its subdomains",
 
 test("with sites set, tools refuse other sites, and navigate leads a tab back", async () => {
   let attaches = 0;
+  const history = { currentIndex: 1, entries: [{ id: 1, url: "https://other.test/before" }, { id: 2, url: "https://example.com/" }, { id: 3, url: "https://example.com/next" }] };
   const broker = createFakeBroker({
     ops: { "tabs.attach": () => ({ fresh: attaches++ === 0 }) },
-    cdp: { "Page.getFrameTree": { frameTree: { frame: { id: "main-frame", url: "https://example.com/" } } }, "Page.navigate": { frameId: "main-frame" } },
+    cdp: { "Page.getFrameTree": { frameTree: { frame: { id: "main-frame", url: "https://example.com/" } } }, "Page.navigate": { frameId: "main-frame" }, "Page.getNavigationHistory": history },
   });
   const browser = new Browser(broker, { sites: ["example.com"] });
   await assert.rejects(browser.openTab({ url: "https://other.test/", group: "Task" }), /https:\/\/other\.test\/ is not on one of the sites in AGENT_COMPUTER_USE_SITES \(example\.com\)/);
@@ -43,8 +44,12 @@ test("with sites set, tools refuse other sites, and navigate leads a tab back", 
 
   await browser.claimTab(5);
   assert.match(await browser.evaluate(5, { expression: "1" }), /Title/, "an allowed page works");
+  await assert.rejects(browser.navigate(5, { action: "back" }), /https:\/\/other\.test\/before is not on one of the sites/, "history leads only to allowed sites");
+  assert.equal(broker.commands("Page.navigateToHistoryEntry").length, 0);
   broker.cdpEvent(5, "Page.frameNavigated", mainFrame("https://other.test/landing"));
   await assert.rejects(browser.evaluate(5, { expression: "1" }), /Tab 5 shows https:\/\/other\.test\/landing, which is not on one of the sites in AGENT_COMPUTER_USE_SITES \(example\.com\)\. Navigate back/);
+  await assert.rejects(browser.navigate(5, { action: "reload" }), /Tab 5 shows https:\/\/other\.test\/landing/, "a reload stays on the other site");
+  assert.equal(broker.commands("Page.reload").length, 0);
   await assert.rejects(browser.navigate(5, { url: "https://other.test/more" }), /not on one of the sites/);
   assert.match(await browser.navigate(5, { url: "https://example.com/home" }), /Page:/, "navigate may lead it back");
 });
@@ -94,17 +99,36 @@ test("downloads waits for a download, and finds the file in Downloads under the 
     broker.cdpEvent(5, "Page.downloadProgress", { guid: "g", totalBytes: 3_000_000, receivedBytes: 1_000_000, state: "inProgress" });
     assert.equal(await browser.downloads(5, {}), "- report.pdf: downloading, 1.0 MB of 3.0 MB. From https://example.com/report.pdf");
     setTimeout(() => {
-      fs.writeFileSync(path.join(home, "Downloads", "report (1).pdf"), "new");
+      fs.writeFileSync(path.join(home, "Downloads", "report (1).pdf"), Buffer.alloc(3_000_000));
       broker.cdpEvent(5, "Page.downloadProgress", { guid: "g", totalBytes: 3_000_000, receivedBytes: 3_000_000, state: "completed" });
     }, 300);
     const started = Date.now();
     const listed = await browser.downloads(5, { seconds: 5 });
     assert.ok(Date.now() - started < 3000, "it returned once the download finished");
     assert.equal(listed, `- report.pdf: finished, 3.0 MB, saved as ${path.join(home, "Downloads", "report (1).pdf")}. From https://example.com/report.pdf`);
+
+    // Downloaded again: two recent files fit, so neither is named.
+    fs.writeFileSync(path.join(home, "Downloads", "report (2).pdf"), Buffer.alloc(3_000_000));
+    broker.cdpEvent(5, "Page.downloadWillBegin", { guid: "h", url: "https://example.com/report.pdf", suggestedFilename: "report.pdf" });
+    broker.cdpEvent(5, "Page.downloadProgress", { guid: "h", totalBytes: 3_000_000, receivedBytes: 3_000_000, state: "completed" });
+    assert.match(await browser.downloads(5, {}), /- report\.pdf: finished, 3\.0 MB, in the folder Chrome saves downloads to\. From/);
   } finally {
     Object.assign(process.env, saved);
     fs.rmSync(home, { recursive: true, force: true });
   }
+});
+
+test("a tab keeps its 50 newest downloads", async () => {
+  const broker = createFakeBroker();
+  const browser = new Browser(broker);
+  await browser.claimTab(5);
+  for (let index = 1; index <= 55; index++) {
+    broker.cdpEvent(5, "Page.downloadWillBegin", { guid: `g${index}`, url: `https://example.com/${index}`, suggestedFilename: `file-${index}.txt` });
+    broker.cdpEvent(5, "Page.downloadProgress", { guid: `g${index}`, totalBytes: 0, receivedBytes: 0, state: "canceled" });
+  }
+  const lines = (await browser.downloads(5, {})).split("\n");
+  assert.equal(lines.length, 50);
+  assert.match(lines[0], /^- file-6\.txt: canceled/);
 });
 
 async function startServer(t, capabilities, onQuestion) {

@@ -4,13 +4,15 @@
 // globalThis.__agentComputerUseRefs inside that isolated world until the page navigates.
 
 // With find ({ role, name }, lower case, either may be left out), it walks the page as a snapshot does
-// and assigns the same references, but returns only the lines of the elements that match. With read
-// ({ ref }), it returns the text that the page, or one element of the latest snapshot, shows, one
-// block per line, and leaves that snapshot's references as they are.
+// and assigns the same references, but returns only the lines of the elements that match. Matches
+// that a snapshot gives no reference, such as headings and dialogs, get one numbered after all of the
+// page's controls, so a snapshot's references still work. With read ({ ref }), it returns the text
+// that the page, or one element of the latest snapshot, shows, one block per line, and leaves that
+// snapshot's references as they are.
 export function snapshotPage({ maxLength, find, read }) {
   const refs = read ? (globalThis.__agentComputerUseRefs ?? new Map()) : new Map();
   if (!read) globalThis.__agentComputerUseRefs = refs;
-  const matches = [];
+  const matches = []; // { line, element }, where element is one that still needs a reference
 
   const LEAF_ROLES = new Set([
     "button", "link", "checkbox", "radio", "switch", "tab", "menuitem", "menuitemcheckbox", "menuitemradio",
@@ -140,17 +142,22 @@ export function snapshotPage({ maxLength, find, read }) {
     return TAG_ROLES[tag] ?? null;
   }
 
-  function nameOf(element, role) {
+  // The name a page gives an element in so many words, with aria-label or aria-labelledby.
+  function labelOf(element) {
     const ariaLabel = element.getAttribute("aria-label");
     if (ariaLabel?.trim()) return clean(ariaLabel, 120);
     const labelledBy = element.getAttribute("aria-labelledby");
-    if (labelledBy) {
-      const text = labelledBy
-        .split(/\s+/)
-        .map((id) => element.ownerDocument.getElementById(id)?.textContent ?? "")
-        .join(" ");
-      if (clean(text, 120)) return clean(text, 120);
-    }
+    if (!labelledBy) return "";
+    const text = labelledBy
+      .split(/\s+/)
+      .map((id) => element.ownerDocument.getElementById(id)?.textContent ?? "")
+      .join(" ");
+    return clean(text, 120);
+  }
+
+  function nameOf(element, role) {
+    const label = labelOf(element);
+    if (label) return label;
     if (element.labels?.length) return clean([...element.labels].map(textOf).join(" "), 120);
     if (role === "img") return clean(element.getAttribute("alt") ?? element.getAttribute("aria-label"), 120);
     if (["textbox", "searchbox", "combobox", "spinbutton", "listbox"].includes(role)) {
@@ -161,6 +168,8 @@ export function snapshotPage({ maxLength, find, read }) {
     const imageAlt = element.querySelector?.("img[alt]")?.getAttribute("alt");
     return clean(imageAlt ?? element.getAttribute("title"), 120);
   }
+
+  const isMatch = (role, name) => find && (!find.role || role === find.role) && (!find.name || (name ?? "").toLowerCase().includes(find.name));
 
   function describe(element, role, withRef) {
     let line = "- " + role;
@@ -187,7 +196,7 @@ export function snapshotPage({ maxLength, find, read }) {
       attributes.push("ref=" + ref);
     }
     const described = attributes.length ? line + " [" + attributes.join("] [") + "]" : line;
-    if (find && (!find.role || role === find.role) && (!find.name || (name ?? "").toLowerCase().includes(find.name))) matches.push(described);
+    if (isMatch(role, name)) matches.push({ line: described, element: withRef ? null : element });
     return described;
   }
 
@@ -215,6 +224,12 @@ export function snapshotPage({ maxLength, find, read }) {
     const clickable = isClickable(element, role);
     if ((role && LEAF_ROLES.has(role)) || (clickable && !role)) {
       return { lines: [spend(indent(depth) + describe(element, role ?? "clickable", clickable))], plain: false };
+    }
+    // A container (a dialog, a list, the main part) goes by the name the page gave it, if any, since
+    // its text is everything inside it.
+    if (find && role && role !== "iframe") {
+      const label = labelOf(element);
+      if (isMatch(role, label)) matches.push({ line: "- " + role + (label ? " " + quote(label) : ""), element });
     }
     if (role === "iframe") {
       let frameDocument = null;
@@ -283,7 +298,15 @@ export function snapshotPage({ maxLength, find, read }) {
     const result = visit(body, 0);
     lines = result.plain ? ["- text: " + quote(clean(textOf(body), 2000))] : result.lines;
   }
-  if (find) return { matches: matches.slice(0, 50), total: matches.length };
+  if (find) {
+    const listed = matches.slice(0, 50).map(({ line, element }) => {
+      if (!element) return line;
+      const ref = "e" + (refs.size + 1);
+      refs.set(ref, element);
+      return line + " [ref=" + ref + "]";
+    });
+    return { matches: listed, total: matches.length };
+  }
   let text = header.concat(lines).join("\n");
   const wasCut = truncated || text.length > maxLength;
   if (wasCut) {
@@ -321,14 +344,19 @@ export function locateElement({ ref, scroll = true }) {
     const text = (hit.innerText ?? "").replace(/\s+/g, " ").trim().slice(0, 80);
     return { error: "Element " + ref + " is covered by <" + covering + ">" + (text ? ' ("' + text + '")' : "") + ". Close or scroll past it first." };
   }
-  // Convert from the element's own frame to coordinates of the top-level page.
+  // Convert from the element's own frame to coordinates of the top-level page. A frame's page starts
+  // inside its border and padding, and a CSS transform can scale the frame.
   let x = localX;
   let y = localY;
   let frameWindow = element.ownerDocument.defaultView;
   while (frameWindow.frameElement) {
-    const frameRect = frameWindow.frameElement.getBoundingClientRect();
-    x += frameRect.left;
-    y += frameRect.top;
+    const frame = frameWindow.frameElement;
+    const box = frame.getBoundingClientRect();
+    const style = frame.ownerDocument.defaultView.getComputedStyle(frame);
+    const scaleX = frame.offsetWidth ? box.width / frame.offsetWidth : 1;
+    const scaleY = frame.offsetHeight ? box.height / frame.offsetHeight : 1;
+    x = box.left + (frame.clientLeft + parseFloat(style.paddingLeft) + x) * scaleX;
+    y = box.top + (frame.clientTop + parseFloat(style.paddingTop) + y) * scaleY;
     frameWindow = frameWindow.parent;
   }
   if (!scroll && (x < 0 || y < 0 || x > frameWindow.innerWidth || y > frameWindow.innerHeight)) {
@@ -346,21 +374,30 @@ export function elementBox({ ref }) {
   element.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
   const rect = element.getBoundingClientRect();
   if (rect.width === 0 || rect.height === 0) return { error: "Element " + ref + " has no size on the page, so there is nothing to capture." };
+  // As in locateElement, through each frame's border, padding and scale.
   let x = rect.left;
   let y = rect.top;
+  let width = rect.width;
+  let height = rect.height;
   let frameWindow = element.ownerDocument.defaultView;
   while (frameWindow.frameElement) {
-    const frameRect = frameWindow.frameElement.getBoundingClientRect();
-    x += frameRect.left;
-    y += frameRect.top;
+    const frame = frameWindow.frameElement;
+    const box = frame.getBoundingClientRect();
+    const style = frame.ownerDocument.defaultView.getComputedStyle(frame);
+    const scaleX = frame.offsetWidth ? box.width / frame.offsetWidth : 1;
+    const scaleY = frame.offsetHeight ? box.height / frame.offsetHeight : 1;
+    x = box.left + (frame.clientLeft + parseFloat(style.paddingLeft) + x) * scaleX;
+    y = box.top + (frame.clientTop + parseFloat(style.paddingTop) + y) * scaleY;
+    width *= scaleX;
+    height *= scaleY;
     frameWindow = frameWindow.parent;
   }
-  return { x: x + frameWindow.scrollX, y: y + frameWindow.scrollY, width: rect.width, height: rect.height };
+  return { x: x + frameWindow.scrollX, y: y + frameWindow.scrollY, width, height };
 }
 
 // Finds the file input that a reference stands for and keeps it for the upload that follows. Pages
-// often hide the input and show a button or label of their own, so the reference may also be that
-// label, an element with the input inside it, or, with no reference, the page's only file input.
+// often hide the input and show a label of their own, so the reference may also be that label, or an
+// element with the input inside it. Without either, it is the page's only file input.
 // The files then arrive in parts through receiveFilePart, and putChosenFiles puts them in the input.
 export function chooseFileInput({ ref, count }) {
   const isFileInput = (element) => element?.tagName === "INPUT" && element.type === "file";
@@ -374,7 +411,7 @@ export function chooseFileInput({ ref, count }) {
     input = [element, element.control, element.querySelector?.('input[type="file"]')].find(isFileInput) ?? input;
   }
   if (!input) {
-    return { error: (ref ? "Element " + ref + " is not a file input, and the" : "The") + " page has " + all.length + " file inputs. Pass the ref of the input, or of the button or label that opens it." };
+    return { error: (ref ? "Element " + ref + " is not a file input, and the" : "The") + " page has " + all.length + " file inputs. Pass the ref of the input, of its label, or of an element that contains it." };
   }
   if (count > 1 && !input.multiple) return { error: "That file input takes one file." };
   globalThis.__agentComputerUseFileInput = input;

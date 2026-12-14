@@ -26,8 +26,10 @@ const SNAPSHOT_MAX_LENGTH = 40_000;
 const FIND_LIMIT = 50;
 // A drag moves the pointer in this many steps, so a page that follows the pointer sees it move.
 const DRAG_STEPS = 5;
-// A recording keeps at most this many frames, so a long one does not fill the memory.
+// A recording keeps at most this many frames, and this many bytes of them, so a long one, or one of a
+// very big viewport, does not fill the memory.
 const MAX_RECORDING_FRAMES = 300;
+const MAX_RECORDING_BYTES = 200_000_000;
 // Files go to the page in parts of this many bytes, as base64, because one message to Chrome can
 // carry at most a megabyte. All the files of one upload together may be this big.
 const UPLOAD_PART_BYTES = 360_000;
@@ -45,6 +47,7 @@ const CONSOLE_LIMIT = 500;
 const CONSOLE_MESSAGE_LIMIT = 2_000;
 const RESULT_LIMIT = 40_000;
 const NETWORK_LIMIT = 300;
+const DOWNLOAD_LIMIT = 50;
 const LOAD_TIMEOUT_MS = 30_000;
 const ISOLATED_WORLD_NAME = "agent-computer-use";
 // A full page screenshot is scaled down so that neither side is more than this many device pixels.
@@ -105,13 +108,18 @@ function truncate(text, limit) {
 const megabytes = (bytes) => `${(bytes / 1_000_000).toFixed(1)} MB`;
 
 // Chrome does not say where it saved a download, so look in the Downloads folder, where it saves unless
-// the user chose another folder. When the name was taken, Chrome adds " (1)", " (2)" and so on.
-function findDownloadedFile({ file, startedAt }) {
+// the user chose another folder. When the name was taken, Chrome adds " (1)", " (2)" and so on. Only a
+// file that is the only one to fit, by its name, its time and its size, is named.
+function findDownloadedFile({ file, startedAt, receivedBytes }) {
   const { name, ext } = path.parse(file);
   const names = [file, ...Array.from({ length: 9 }, (_, index) => `${name} (${index + 1})${ext}`)];
-  return names
+  const fits = names
     .map((candidate) => path.join(os.homedir(), "Downloads", candidate))
-    .find((candidate) => (fs.statSync(candidate, { throwIfNoEntry: false })?.mtimeMs ?? 0) >= startedAt - 2000);
+    .filter((candidate) => {
+      const stat = fs.statSync(candidate, { throwIfNoEntry: false });
+      return stat && stat.mtimeMs >= startedAt - 2000 && stat.size === receivedBytes;
+    });
+  return fits.length === 1 ? fits[0] : undefined;
 }
 
 function describeDownload(download) {
@@ -326,6 +334,7 @@ export class Browser {
         break;
       case "Page.downloadWillBegin":
         state.downloads.set(params.guid, { file: params.suggestedFilename, url: params.url, state: "inProgress", receivedBytes: 0, totalBytes: 0, startedAt: Date.now() });
+        if (state.downloads.size > DOWNLOAD_LIMIT) state.downloads.delete(state.downloads.keys().next().value);
         break;
       case "Page.downloadProgress": {
         const download = state.downloads.get(params.guid);
@@ -608,7 +617,9 @@ export class Browser {
 
   async navigate(tabId, { url, action }) {
     if (url && !siteAllowed(url, this.#sites)) throw new Error(this.#notASite(url));
-    await this.#ready(tabId, { anySite: true });
+    // Going to an allowed address, or back or forward to one, may leave a page on another site. A
+    // reload stays where it is, so it may not.
+    await this.#ready(tabId, { anySite: action !== "reload" });
     let note;
     if (url) {
       note = await this.#navigateAndWait(tabId, () => this.cdp(tabId, "Page.navigate", { url }), { newDocument: true });
@@ -618,6 +629,7 @@ export class Browser {
       const { currentIndex, entries } = await this.cdp(tabId, "Page.getNavigationHistory");
       const entry = entries[currentIndex + (action === "back" ? -1 : 1)];
       if (!entry) throw new Error(`There is no page to go ${action} to.`);
+      if (!siteAllowed(entry.url, this.#sites)) throw new Error(this.#notASite(entry.url));
       note = await this.#navigateAndWait(tabId, () => this.cdp(tabId, "Page.navigateToHistoryEntry", { entryId: entry.id }));
     }
     return this.#summary(tabId, note || "Navigation finished.");
@@ -838,7 +850,7 @@ export class Browser {
     const inProgress = () => [...state.downloads.values()].some((download) => download.state === "inProgress");
     while (inProgress() && Date.now() < deadline) await sleep(250);
     if (!state.downloads.size) return "Pages in this tab have started no downloads while you controlled it.";
-    return [...state.downloads.values()].map(describeDownload).join("\n");
+    return limitLines([...state.downloads.values()].map(describeDownload), RESULT_LIMIT, "downloads");
   }
 
   // From start to stop, a frame is captured after each action, and stop saves them as an animated
@@ -847,7 +859,7 @@ export class Browser {
   async recording(tabId, { action }) {
     const state = await this.#ready(tabId);
     if (action === "start") {
-      state.recording = { frames: [], missed: 0 };
+      state.recording = { frames: [], bytes: 0, missed: 0 };
       await this.#recordFrame(tabId, state);
       return `Recording tab ${tabId}. A frame is captured after each action, until recording stop.`;
     }
@@ -859,7 +871,7 @@ export class Browser {
     const delays = frames.map((frame, index) => (index + 1 < frames.length ? Math.min(3000, Math.max(500, frames[index + 1].at - frame.at)) : 2000));
     const file = path.join(os.tmpdir(), `agent-computer-use-tab-${tabId}-${new Date().toISOString().replace(/[:.]/g, "-")}.png`);
     fs.writeFileSync(file, animatedPng(frames.map(({ png }, index) => ({ png, delayMs: delays[index] }))));
-    const note = missed ? ` ${missed} frames were left out: the page was a different size, a dialog was open, or there were ${MAX_RECORDING_FRAMES} already.` : "";
+    const note = missed ? ` ${missed} frames were left out: the page was a different size, a dialog was open, or the recording was full (${MAX_RECORDING_FRAMES} frames or ${megabytes(MAX_RECORDING_BYTES)}).` : "";
     return `Saved ${frames.length} frames as an animated PNG at ${file}. Browsers and image viewers play it like a GIF.${note}`;
   }
 
@@ -874,7 +886,9 @@ export class Browser {
     try {
       const png = Buffer.from((await this.cdp(tabId, "Page.captureScreenshot", { format: "png" }, 20_000)).data, "base64");
       if (recording.frames.length && !pngHeader(png).equals(pngHeader(recording.frames[0].png))) throw new Error("another size");
+      if (recording.bytes + png.length > MAX_RECORDING_BYTES) throw new Error("full");
       recording.frames.push({ png, at: Date.now() });
+      recording.bytes += png.length;
     } catch {
       recording.missed++;
     }

@@ -47,6 +47,30 @@ test("find shows the first 50 matches and says how many there are", { skip }, as
   assert.equal(lines.length, 51);
 });
 
+test("find matches containers and headings too, and gives them references after the snapshot's", { skip }, async () => {
+  await open(`<main><div role="dialog" aria-label="Sign in"><h2>Welcome back</h2><button onclick="document.title='closed'">Close</button></div></main>`);
+  const close = refOf(await browser.snapshot(tab));
+  assert.match(await browser.find(tab, { role: "dialog" }), /^1 element has role dialog:\n- dialog "Sign in" \[ref=e2\]$/);
+  assert.equal(await browser.pageText(tab, { ref: "e2" }), "Welcome back\nClose", "the dialog's reference works with page_text");
+  const heading = await browser.find(tab, { role: "heading", name: "welcome" });
+  assert.match(heading, /- heading "Welcome back" \[level=2\] \[ref=e2\]$/);
+  const png = Buffer.from((await browser.screenshot(tab, { ref: refOf(heading) })).data, "base64");
+  assert.ok(png.readUInt32BE(16) > 0);
+  assert.equal(await browser.find(tab, { role: "main", name: "welcome" }), 'Nothing on the page has role main and a name containing "welcome". Take a snapshot to see what there is.', "a container's text is not its name");
+  await browser.click(tab, { ref: close });
+  assert.equal(await evaluate("document.title"), "closed", "the snapshot's reference still works");
+});
+
+test("clicks and screenshots of an element in a frame allow for the frame's border, padding and scale", { skip }, async () => {
+  const frame = `<body style="margin:0"><button style="margin-left:100px;width:40px;height:20px;border:0;padding:0" onclick="parent.document.title='frame clicked'">Go</button>`;
+  await open(`<iframe srcdoc="${frame.replaceAll('"', "&quot;")}" style="border:10px solid black;padding:6px;width:400px;height:200px;transform:scale(0.5);transform-origin:0 0"></iframe>`, { head: "<style>body{margin:0}</style>" });
+  const go = refOf(await browser.find(tab, { role: "button", name: "go" }));
+  await browser.click(tab, { ref: go });
+  assert.equal(await evaluate("document.title"), "frame clicked");
+  const png = Buffer.from((await browser.screenshot(tab, { ref: go })).data, "base64");
+  assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [20, 10]);
+});
+
 test("page_text reads the page one block per line, leaves hidden text out and keeps the references", { skip }, async () => {
   await open(`<h1>Order 1042</h1><p>Paid on <b>14 December</b>.</p><p style="display:none">secret</p>
     <section id="items"><p>2 × Mug</p><p>1 × Tea</p></section><button onclick="document.title='clicked'">Go</button>`);
