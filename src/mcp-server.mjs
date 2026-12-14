@@ -132,7 +132,7 @@ export async function startMcpServer() {
 
   tool(
     "navigate",
-    "Load a URL in a tab you control, or go back, forward or reload. Waits for the page to load.",
+    "Load a URL in a tab you control, or go back, forward or reload. Waits for the page to load. If the page asks whether to leave it, this returns at once and says so. Answer with handle_dialog.",
     {
       tabId,
       url: z.string().optional().describe("Address to load."),
@@ -245,22 +245,25 @@ export async function startMcpServer() {
 
   tool(
     "wait_for",
-    "Wait until text appears or disappears on the page (up to 15 seconds), or for a number of seconds (up to 30).",
+    "Wait until text appears or disappears on the page, for up to 15 seconds unless seconds, time or timeout says otherwise, or, with no text, for a number of seconds. Never longer than 30 seconds.",
     {
       tabId,
       text: z.string().optional(),
       textGone: z.string().optional(),
-      seconds: z.number().optional(),
+      seconds: z.number().optional().describe("Seconds to wait. With text or textGone, the most to wait for it."),
+      time: z.number().optional().describe("The same as seconds."),
+      timeout: z.number().optional().describe("Milliseconds, the most to wait for text or textGone."),
     },
-    ({ tabId, ...options }) => {
-      if (!options.text && !options.textGone && !options.seconds) throw new Error("Give text, textGone or seconds.");
-      return browser.waitFor(tabId, options);
+    ({ tabId, text, textGone, seconds, time, timeout }) => {
+      const limit = seconds ?? time ?? (timeout && timeout / 1000);
+      if (!text && !textGone && !limit) throw new Error("Give text, textGone or seconds.");
+      return browser.waitFor(tabId, { text, textGone, seconds: limit });
     },
   );
 
   tool(
     "handle_dialog",
-    "Accept or dismiss an alert, confirm or prompt dialog that the page opened. Other tools refuse to run while one is open.",
+    "Accept or dismiss an alert, confirm or prompt dialog that the page opened, or a beforeunload dialog that asks whether to leave the page. Accepting a beforeunload lets the navigation go on. Other tools refuse to run while a dialog is open.",
     { tabId, accept: z.boolean(), promptText: z.string().optional() },
     ({ tabId, accept, promptText }) => browser.handleDialog(tabId, { accept, promptText }),
   );

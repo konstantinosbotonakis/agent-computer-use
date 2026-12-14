@@ -64,6 +64,22 @@ function formatRemoteValue(remote) {
   return remote.description ?? remote.type;
 }
 
+// chrome.debugger passes DevTools errors on as JSON, such as {"code":-32000,"message":"..."}, and
+// Chrome refuses the debugger on a page that shows another extension's frame. Both are put in
+// words an agent can act on.
+function chromeError(error, tabId) {
+  let message = error.message;
+  try {
+    message = JSON.parse(message).message ?? message;
+  } catch {
+    // Not JSON, so it is plain text already.
+  }
+  if (/different extension/.test(message)) {
+    message = `Chrome does not let Agent Computer Use control tab ${tabId} while the page shows a frame of another extension, such as a password manager's offer to save a login. Open the page again with tab_open. A new tab has the same cookies, so a login carries over. Close this tab with tab_close if you opened it.`;
+  }
+  return new Error(message);
+}
+
 // What the agent knows about one of its tabs. Events from Chrome keep it current.
 class TabState {
   worldContextId = null;
@@ -110,10 +126,13 @@ export class Browser {
     if (event === "tab.closed" || event === "tab.released") {
       this.#tabs.delete(params.tabId);
       this.#owned.delete(params.tabId);
-      // "canceled_by_user" means the user dismissed Chrome's debugging bar to stop the agent.
-      if (event === "tab.released" && params.reason === "canceled_by_user") {
+      // Chrome never gives a closed tab's id to another tab, so the note stays true.
+      if (event === "tab.closed") {
+        this.#stopped.set(params.tabId, `Tab ${params.tabId} was closed, by the user or by the page. Open a new tab with tab_open.`);
+      } else if (params.reason === "canceled_by_user") {
+        // The user dismissed Chrome's debugging bar to stop the agent.
         this.#stopped.set(params.tabId, `The user stopped agent control of tab ${params.tabId} by dismissing Chrome's debugging bar. Ask the user before continuing.${this.#hints.claim ? " If they agree, take the tab back with tab_claim." : ""}`);
-      } else if (event === "tab.released" && params.reason === "blocked_address") {
+      } else if (params.reason === "blocked_address") {
         this.#stopped.set(params.tabId, `Tab ${params.tabId} went to a page that agents may not control (a browser page or an extension's page), so it was released. Open a new tab instead.`);
       } else {
         this.#stopped.delete(params.tabId);
@@ -175,6 +194,7 @@ export class Browser {
       }
       case "Page.javascriptDialogOpening":
         state.dialog = { type: params.type, message: params.message, defaultPrompt: params.defaultPrompt ?? "" };
+        this.#navigationEvent(state, { dialog: true });
         break;
       case "Page.javascriptDialogClosed":
         state.dialog = null;
@@ -209,15 +229,21 @@ export class Browser {
     trimToLimit(state.consoleMessages, CONSOLE_LIMIT);
   }
 
-  cdp(tabId, method, params = {}, timeoutMs) {
-    return this.#broker.request("cdp.send", { tabId, method, params }, timeoutMs);
+  async cdp(tabId, method, params = {}, timeoutMs) {
+    try {
+      return await this.#broker.request("cdp.send", { tabId, method, params }, timeoutMs);
+    } catch (error) {
+      throw chromeError(error, tabId);
+    }
   }
 
   // Attaches the debugger if needed and turns on the event streams this class relies on.
   async #ready(tabId, { allowDialog = false } = {}) {
     if (this.#stopped.has(tabId)) throw new Error(this.#stopped.get(tabId));
     const state = this.#state(tabId);
-    const { fresh } = await this.#broker.request("tabs.attach", { tabId });
+    const { fresh } = await this.#broker.request("tabs.attach", { tabId }).catch((error) => {
+      throw chromeError(error, tabId);
+    });
     if (fresh) {
       // Everything the page did while the debugger was off is unknown, and the isolated world with
       // the snapshot's references is gone. Runtime.enable and Log.enable replay what the page
@@ -323,6 +349,9 @@ export class Browser {
   // expectedLoaderId is undefined when the navigation does not say which loader it will use, as
   // reload and history navigation do. Then any commit of the main frame will do.
   #checkNavigationWait(state, wait) {
+    // A dialog holds the navigation until it is answered: a beforeunload ("Leave site?") before the
+    // page is left, or an alert while the new page loads.
+    if (wait.events.some((event) => event.dialog)) return this.#finishNavigationWait(state, wait, "dialog");
     if (wait.awaitingLoaderId) return;
     let committed = false;
     for (const event of wait.events) {
@@ -345,6 +374,9 @@ export class Browser {
   // startNavigation sends the navigation command and returns its result. Page.navigate answers
   // with a loader id when it starts a new document, and without one when it only changes the
   // address within the current document (a #fragment), which needs no waiting.
+  //
+  // Chrome does not answer Page.navigate while a beforeunload dialog is open, so a dialog, or the
+  // time running out, can end the wait before the command answers. A late answer is then ignored.
   async #navigateAndWait(tabId, startNavigation, { newDocument = false } = {}) {
     const state = this.#state(tabId);
     const wait = { events: [], loaderId: undefined, awaitingLoaderId: newDocument, timer: null, finish: null };
@@ -354,7 +386,9 @@ export class Browser {
     wait.timer = setTimeout(() => this.#finishNavigationWait(state, wait, "timeout"), this.#loadTimeoutMs);
     state.navigationWaits.add(wait);
     try {
-      const outcome = await startNavigation();
+      const first = await Promise.race([startNavigation().then((outcome) => ({ outcome })), finished.then((end) => ({ end }))]);
+      if (first.end) return this.#navigationNote(first.end);
+      const { outcome } = first;
       if (outcome?.errorText) throw new Error(`Navigation failed: ${outcome.errorText}`);
       if (newDocument) {
         if (!outcome?.loaderId) return "";
@@ -362,11 +396,16 @@ export class Browser {
         wait.awaitingLoaderId = false;
         this.#checkNavigationWait(state, wait);
       }
-      return (await finished) === "timeout" ? `The page did not finish loading within ${this.#loadTimeoutMs / 1000} seconds.` : "";
+      return this.#navigationNote(await finished);
     } finally {
       clearTimeout(wait.timer);
       state.navigationWaits.delete(wait);
     }
+  }
+
+  #navigationNote(end) {
+    if (end === "dialog") return "The navigation is waiting for an answer to a dialog.";
+    return end === "timeout" ? `The page did not finish loading within ${this.#loadTimeoutMs / 1000} seconds.` : "";
   }
 
   // Gives a click or key press time to start a navigation, then waits for it to finish.
@@ -591,20 +630,23 @@ export class Browser {
     return lines.length ? limitLines(lines, RESULT_LIMIT, "requests") : "No matching network requests since the agent attached to this tab.";
   }
 
+  // Without text or textGone, waits seconds. With them, waits until one is true, for at most
+  // seconds, 15 unless given. Never longer than 30 seconds.
   async waitFor(tabId, { text, textGone, seconds }) {
     await this.#ready(tabId);
-    if (seconds) {
-      await sleep(Math.min(seconds, 30) * 1000);
-      return `Waited ${Math.min(seconds, 30)} seconds.`;
+    const limit = Math.min(seconds ?? 15, 30);
+    if (!text && !textGone) {
+      await sleep(limit * 1000);
+      return `Waited ${limit} seconds.`;
     }
-    const deadline = Date.now() + 15_000;
+    const deadline = Date.now() + limit * 1000;
     while (Date.now() < deadline) {
       const { hasText, hasTextGone } = await this.#runInPage(tabId, pageHasText, { text, textGone });
       if (text && hasText) return `"${text}" is on the page.`;
       if (textGone && !hasTextGone) return `"${textGone}" is no longer on the page.`;
       await sleep(300);
     }
-    throw new Error(`Timed out after 15 seconds waiting for ${text ? `"${text}" to appear` : `"${textGone}" to disappear`}.`);
+    throw new Error(`Timed out after ${limit} seconds waiting for ${text ? `"${text}" to appear` : `"${textGone}" to disappear`}.`);
   }
 
   async handleDialog(tabId, { accept, promptText }) {
@@ -620,6 +662,8 @@ export class Browser {
       return "No dialog is open.";
     }
     state.dialog = null;
+    // Answering can let a navigation go on, such as the one a beforeunload held. Wait for it.
+    await this.#settle(tabId);
     return `${accept ? "Accepted" : "Dismissed"} the JavaScript ${type} "${message}".`;
   }
 }

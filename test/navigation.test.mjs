@@ -165,3 +165,14 @@ test("a script of the new page changing its address does not end a reload's wait
   });
   assert.equal(loaded, true, "it waited for the load that came after the router's change");
 });
+
+test("a dialog that holds the navigation ends the wait at once, and the agent is told to answer it", async () => {
+  const { summary, elapsed } = await navigation({
+    script: (broker) => {
+      broker.cdpEvent(5, "Page.javascriptDialogOpening", { type: "beforeunload", message: "" });
+      return new Promise(() => {}); // Chrome answers Page.navigate only once the dialog is answered
+    },
+  });
+  assert.match(summary, /The navigation is waiting for an answer to a dialog\.\nThe page opened a JavaScript beforeunload: "". Answer it with handle_dialog\./);
+  assert.ok(elapsed < 2000);
+});

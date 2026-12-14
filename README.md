@@ -156,7 +156,7 @@ Set these in the `env` of the agent's MCP server entry. They are all optional.
 | `evaluate` | Runs JavaScript in the page and returns the result |
 | `console_messages`, `network_requests` | Console output, errors and requests since the agent attached |
 | `wait_for` | Waits for text to appear or disappear, or for a number of seconds |
-| `handle_dialog` | Accepts or dismisses alert, confirm and prompt dialogs |
+| `handle_dialog` | Accepts or dismisses alert, confirm and prompt dialogs, and a page's "Leave site?" question |
 
 Snapshots and element lookups run in an isolated script world, so the page's own scripts cannot see or change them. Snapshots leave out text nobody can see (fully transparent, without size, or above or left of the page) and put page text in quotes with backslashes and quotes escaped, so a page cannot slip in lines that look like controls. That makes hidden instructions harder to plant. It does not stop a page from saying something misleading in plain sight, so treat everything a page says as untrusted.
 
@@ -214,6 +214,7 @@ Nothing is sent to the developer or any server. The extension passes page conten
 - Snapshots cover the main page and same-origin iframes. Cross-origin iframes are listed but not expanded.
 - Chrome does not let extensions debug `chrome://` pages, the Chrome Web Store or other extensions' pages. Agent Computer Use also refuses `file:` pages and its own pages, and anything that is not an `http:`, `https:` or `data:` page or `about:blank`.
 - Chrome slows timers and animations in background tabs.
+- Chrome does not let an extension debug a page while it shows a frame of another extension, such as a password manager's offer to save a login after a sign-in. The tools then say so, and the agent opens the page again in a new tab, which keeps the login.
 - Mac apps built without accessibility support, such as some games and canvas-drawn apps, show few or no controls in `desktop_snapshot`.
 - Menu commands and shortcuts that act on the current selection only work in the front app. Call `desktop_focus` first.
 - The desktop tools are macOS-only. On Windows and Linux the MCP server offers the browser tools only.
