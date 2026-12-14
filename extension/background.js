@@ -367,6 +367,9 @@ async function openTab(agent, { url, group, color, defaultColor }, isLive) {
     await discard(`The tab opened but could not join the tab group "${group}", so it was closed: ${error.message}`);
   }
   if (!isLive()) await discard("The agent disconnected while the tab was opening, so the tab was closed.");
+  // A page that loads fast can be done before the tab was the agent's, so it gets the marks now. A
+  // tab that is still loading gets them, again, once it has loaded.
+  showIndicator(tab.id);
   return { tabId: tab.id };
 }
 
@@ -557,8 +560,9 @@ function callPageFunction(name, args) {
 async function showIndicator(tabId) {
   if (!(await hasSiteAccess()) || !tabOwners.has(tabId)) return;
   await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, files: ["indicator.js"] }).catch(() => {});
-  // The agent can let go of the tab while the marks go in, after they were asked to come off.
-  if (!tabOwners.has(tabId)) hideIndicator(tabId);
+  // The agent can let go of the tab, or the user take site access back, while the marks go in,
+  // after they were asked to come off.
+  if (!tabOwners.has(tabId) || !(await hasSiteAccess())) hideIndicator(tabId);
 }
 
 // A message, since the user may just have taken site access back, and then no script can run there.

@@ -40,8 +40,10 @@ test("the extension runs page functions only with site access, the same page-scr
 });
 
 test("the first page function puts page-scripts.js in the top frame, and later ones use what is there", async () => {
-  const extension = loadExtension({ windows: [window], siteAccess: true });
+  // Site access comes after the tab opened, so the only scripts are the page functions.
+  const extension = loadExtension({ windows: [window] });
   const tabId = await openTab(extension);
+  extension.state.siteAccess = true;
   extension.state.pageResults.describePage = { title: "Example", url: "https://example.com/" };
   const run = (agent) => extension.send("page.run", { tabId, name: "describePage", args: {}, scripts: PAGE_SCRIPTS_DIGEST }, agent);
 
@@ -102,7 +104,7 @@ test("agents learn where their tabs go while the debugger is off, and lose a tab
   assert.match((await extension.send("tabs.attach", { tabId })).error, /not controlled by this agent/);
 });
 
-test("with site access, agent tabs get the marks when a page loads, when claimed and when access is granted, and lose them when let go of", async () => {
+test("with site access, agent tabs get the marks when opened, when a page loads, when claimed and when access is granted, and lose them when let go of", async () => {
   const extension = loadExtension({ windows: [window], siteAccess: true });
   const tabId = await openTab(extension);
   extension.fire.tabUpdated(tabId, { status: "loading" });
@@ -110,14 +112,14 @@ test("with site access, agent tabs get the marks when a page loads, when claimed
   extension.state.tabs.push({ id: 50, windowId: 1, url: "https://example.org/" });
   await extension.send("tabs.claim", { tabId: 50 });
   await settle();
-  assert.deepEqual(extension.state.injected, ["indicator.js", "indicator.js"]);
+  assert.deepEqual(extension.state.injected, ["indicator.js", "indicator.js", "indicator.js"], "a page that loaded before the tab was the agent's gets them too");
   assert.deepEqual(scriptsRun(extension)[0], { target: { tabId, frameIds: [0] }, files: ["indicator.js"] });
 
   await extension.send("tabs.close", { tabId });
   assert.deepEqual(extension.calls.filter(([name]) => name === "tabs.sendMessage").at(-1), ["tabs.sendMessage", tabId, { type: "hide-indicator" }, { frameId: 0 }], "the marks were taken off");
   extension.fire.permissionsAdded();
   await settle();
-  assert.deepEqual(extension.state.injected, ["indicator.js", "indicator.js", "indicator.js"], "only the tab still controlled");
+  assert.equal(extension.state.injected.length, 4, "only the tab still controlled");
 
   extension.fire.permissionsRemoved({ permissions: ["identity"], origins: [] });
   const hides = () => extension.calls.filter(([name]) => name === "tabs.sendMessage").length;
@@ -136,7 +138,6 @@ test("marks that go in while the agent lets go of the tab come off again", async
   const extension = loadExtension({ windows: [window], siteAccess: true, hold: ["scripts"] });
   const tabId = await openTab(extension);
   const hides = () => extension.calls.filter(([name]) => name === "tabs.sendMessage").length;
-  extension.fire.tabUpdated(tabId, { status: "complete" });
   await settle();
   assert.equal(scriptsRun(extension).length, 1, "the marks are on their way in");
   await new Promise((resolve) => extension.listeners.popup({ type: "release-all" }, {}, resolve));
@@ -148,6 +149,19 @@ test("marks that go in while the agent lets go of the tab come off again", async
   extension.fire.tabUpdated(tabId, { status: "complete" });
   await settle();
   assert.equal(scriptsRun(extension).length, 1, "a tab nobody controls gets no marks");
+});
+
+test("marks that go in while the user takes site access back come off again", async () => {
+  const extension = loadExtension({ windows: [window], siteAccess: true, hold: ["scripts"] });
+  await openTab(extension);
+  const hides = () => extension.calls.filter(([name]) => name === "tabs.sendMessage").length;
+  await settle();
+  extension.state.siteAccess = false;
+  extension.fire.permissionsRemoved({ permissions: [], origins: ["http://*/*", "https://*/*"] });
+  assert.equal(hides(), 1, "taken off before they were in");
+  extension.release("scripts");
+  await settle();
+  assert.equal(hides(), 2, "and again once they are in");
 });
 
 test("the Stop button on the page releases the tab, and only the top frame of an agent's tab can ask", async () => {
@@ -167,8 +181,9 @@ test("the Stop button on the page releases the tab, and only the top frame of an
 });
 
 test("with site access, an attach that another extension's frame blocks removes those frames and tries again, when the agent asks", async () => {
-  const extension = loadExtension({ windows: [window], siteAccess: true });
+  const extension = loadExtension({ windows: [window] });
   const tabId = await openTab(extension);
+  extension.state.siteAccess = true;
   extension.state.attachErrors.push(BLOCKED);
   extension.state.framesRemoved = [1, 0];
   assert.deepEqual((await extension.send("tabs.attach", { tabId, removeExtensionFrames: true })).result, { fresh: true });

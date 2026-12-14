@@ -11,6 +11,8 @@
 (() => {
   if (globalThis.agentComputerUseIndicator?.shown()) return;
   const host = document.createElement("agent-computer-use-indicator");
+  // Anywhere else in the page, the styles of what the marks sit in could clip or hide them.
+  const inPlace = () => host.parentNode === document.documentElement;
   // Inline and important, so that the page's style sheets cannot hide the marks.
   const hostStyle = "display: block !important; visibility: visible !important; opacity: 1 !important";
   host.setAttribute("style", hostStyle);
@@ -41,7 +43,7 @@
   // does not keep both scripts busy forever.
   let restores = 0;
   const keeper = new MutationObserver(() => {
-    if (host.isConnected && host.attributes.length === 1 && host.getAttribute("style") === hostStyle) return;
+    if (inPlace() && host.attributes.length === 1 && host.getAttribute("style") === hostStyle) return;
     if (++restores > 20) return keeper.disconnect();
     for (const { name } of [...host.attributes]) host.removeAttribute(name);
     host.setAttribute("style", hostStyle);
@@ -49,7 +51,7 @@
   });
 
   const indicator = {
-    shown: () => host.isConnected,
+    shown: inPlace,
     pointAt(x, y) {
       ring.style.display = "block";
       ring.style.transform = `translate(${x}px, ${y}px)`;
