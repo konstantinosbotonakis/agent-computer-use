@@ -20,7 +20,7 @@ test("after the user stops the agent on a tab, tools refuse it until the tab is 
   assert.match(await browser.evaluate(5, { expression: "1" }), /Title/);
 });
 
-test("only a stop by the user is remembered: other releases and closing the tab are not", async () => {
+test("only a stop by the user is remembered after a release, and a closed tab says it was closed", async () => {
   const broker = createFakeBroker();
   const browser = new Browser(broker);
   await browser.claimTab(5);
@@ -29,7 +29,9 @@ test("only a stop by the user is remembered: other releases and closing the tab 
 
   broker.emit("tab.released", { tabId: 8, reason: "canceled_by_user" });
   broker.emit("tab.closed", { tabId: 8 });
-  assert.match(await browser.evaluate(8, { expression: "1" }), /Title/, "closing the tab forgets the stop");
+  const attachesBefore = broker.operations("tabs.attach").length;
+  await assert.rejects(browser.evaluate(8, { expression: "1" }), /Tab 8 was closed, by the user or by the page\. Open a new tab with tab_open\./);
+  assert.equal(broker.operations("tabs.attach").length, attachesBefore, "it did not try to attach to the closed tab");
 });
 
 // A broker whose next tabs.attach is fresh when attachFresh is true, and whose page scripts can be
@@ -158,6 +160,47 @@ test("a navigation that never finishes says so after the time allowed", async ()
   const browser = new Browser(broker, { loadTimeoutMs: 300 });
   await browser.claimTab(5);
   assert.match(await browser.navigate(5, { url: "https://example.com/slow" }), /The page did not finish loading within 0\.3 seconds\./);
+});
+
+test("Chrome's refusal while a page shows another extension's frame tells the agent to open the page again", async () => {
+  let blocked = false;
+  const refuse = (answer) => () => {
+    if (blocked) throw new Error("Cannot access a chrome-extension:// URL of different extension");
+    return answer;
+  };
+  const broker = createFakeBroker({
+    ops: { "tabs.attach": refuse({ fresh: false }) },
+    cdp: { "Runtime.evaluate": refuse({ result: { value: { title: "Title", url: "https://example.com/" } } }) },
+  });
+  const browser = new Browser(broker);
+  await browser.claimTab(5);
+  const advice = /Chrome does not let Agent Computer Use control tab 5 while the page shows a frame of another extension.*tab_open.*a login carries over/;
+
+  blocked = true;
+  await assert.rejects(browser.snapshot(5), advice, "refused when the debugger attaches");
+  await assert.rejects(new Browser(createFakeBroker({ cdp: { "Runtime.evaluate": refuse({}) } })).claimTab(5), advice, "refused for a command");
+});
+
+test("a DevTools error that Chrome passes on as JSON reaches the agent as its message", async () => {
+  const broker = createFakeBroker({
+    cdp: {
+      "Page.navigate": () => {
+        throw new Error('{"code":-32000,"message":"Cannot navigate to invalid URL"}');
+      },
+    },
+  });
+  const browser = new Browser(broker);
+  await browser.claimTab(5);
+  await assert.rejects(browser.navigate(5, { url: '"https://example.com/"' }), (error) => error.message === "Cannot navigate to invalid URL");
+});
+
+test("wait_for waits for text only as long as it is told", async () => {
+  const broker = createFakeBroker(); // the page never has the text
+  const browser = new Browser(broker);
+  await browser.claimTab(5);
+  const started = Date.now();
+  await assert.rejects(browser.waitFor(5, { text: "never", seconds: 0.5 }), /Timed out after 0\.5 seconds waiting for "never" to appear\./);
+  assert.ok(Date.now() - started < 3000);
 });
 
 test("a tab released because it went to a page agents may not control says so", async () => {

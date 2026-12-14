@@ -58,3 +58,15 @@ test("a #fragment change returns at once, and reload and back wait for the page 
   assert.equal(await evaluate("document.readyState"), "complete");
   assert.match(await evaluate("location.href"), /#part$|\/page/);
 });
+
+test("a page that asks before it is left does not hold navigate, and accepting goes on to the new page", { skip, timeout: 20_000 }, async () => {
+  const editor = chrome.page("/editor", '<title>Editor</title><script>addEventListener("beforeunload", (event) => { event.preventDefault(); event.returnValue = ""; })</script>');
+  await browser.navigate(tab, { url: editor });
+  await browser.evaluate(tab, { expression: "1" }); // a user gesture, without which Chrome does not ask
+  const started = Date.now();
+  const summary = await browser.navigate(tab, { url: chrome.page("/after", "<title>After</title>") });
+  assert.ok(Date.now() - started < 5000, "it did not wait for the time allowed");
+  assert.match(summary, /JavaScript beforeunload.*handle_dialog/s);
+  assert.match(await browser.handleDialog(tab, { accept: true }), /Accepted the JavaScript beforeunload/);
+  assert.equal(await evaluate("location.pathname"), "/after");
+});

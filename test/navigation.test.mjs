@@ -165,3 +165,70 @@ test("a script of the new page changing its address does not end a reload's wait
   });
   assert.equal(loaded, true, "it waited for the load that came after the router's change");
 });
+
+test("a dialog that holds the navigation ends the wait at once, and the agent is told to answer it", async () => {
+  const { summary, elapsed } = await navigation({
+    script: (broker) => {
+      broker.cdpEvent(5, "Page.javascriptDialogOpening", { type: "beforeunload", message: "" });
+      return new Promise(() => {}); // Chrome answers Page.navigate only once the dialog is answered
+    },
+  });
+  assert.match(summary, /The navigation is waiting for an answer to a dialog\.\nThe page opened a JavaScript beforeunload: "". Answer it with handle_dialog\./);
+  assert.ok(elapsed < 2000);
+});
+
+test("a navigation command that fails after a dialog ended the wait does not become an unhandled rejection", async () => {
+  const unhandled = [];
+  const listener = (reason) => unhandled.push(reason);
+  process.on("unhandledRejection", listener);
+  try {
+    await navigation({
+      script: (broker) => {
+        broker.cdpEvent(5, "Page.javascriptDialogOpening", { type: "beforeunload", message: "" });
+        // What the broker does when nobody answers the dialog for 30 seconds, sooner.
+        return new Promise((resolve, reject) => setTimeout(() => reject(new Error("Chrome did not answer cdp.send within 30 seconds.")), 100));
+      },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.deepEqual(unhandled, []);
+  } finally {
+    process.off("unhandledRejection", listener);
+  }
+});
+
+test("accepting a beforeunload returns once the page the navigation goes on to has loaded", async () => {
+  let loaded = false;
+  const broker = createFakeBroker({
+    cdp: {
+      "Page.navigate": () => {
+        broker.cdpEvent(5, "Page.javascriptDialogOpening", { type: "beforeunload", message: "" });
+        return new Promise(() => {});
+      },
+      "Page.handleJavaScriptDialog": ({ accept }) => {
+        broker.cdpEvent(5, "Page.javascriptDialogClosed", { result: accept });
+        if (accept) {
+          // Later than a short settle would look.
+          setTimeout(() => broker.cdpEvent(5, "Page.frameNavigated", frameNavigated("L2")), 400);
+          setTimeout(() => {
+            loaded = true;
+            broker.cdpEvent(5, "Page.loadEventFired", {});
+          }, 800);
+        }
+        return {};
+      },
+    },
+  });
+  const browser = new Browser(broker);
+  await browser.claimTab(5);
+
+  await browser.navigate(5, { url: "https://example.com/next" });
+  let started = Date.now();
+  assert.equal(await browser.handleDialog(5, { accept: false }), 'Dismissed the JavaScript beforeunload "".');
+  assert.ok(Date.now() - started < 300, "staying on the page waits for nothing");
+
+  await browser.navigate(5, { url: "https://example.com/next" });
+  started = Date.now();
+  assert.equal(await browser.handleDialog(5, { accept: true }), 'Accepted the JavaScript beforeunload "".');
+  assert.equal(loaded, true, "it waited for the new page to load");
+  assert.ok(Date.now() - started >= 700);
+});
