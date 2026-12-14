@@ -183,15 +183,15 @@ function dragBroker(data, cdp = {}) {
   return broker;
 }
 
-test("a drag that holds more than one message can carry drops with the formats that fit", async () => {
-  const data = { items: [{ mimeType: "text/plain", data: "card-7" }, { mimeType: "text/html", data: "x".repeat(900_000) }], dragOperationsMask: 1 };
+test("drag drops what Chrome handed over", async () => {
+  const data = { items: [{ mimeType: "text/plain", data: "card-7" }], dragOperationsMask: 1 };
   const broker = dragBroker(data);
   const browser = new Browser(broker);
   await browser.claimTab(5);
   await browser.drag(5, { from: "e1", to: "e2" });
   const drops = broker.commands("Input.dispatchDragEvent").map(([, params]) => params);
   assert.deepEqual(drops.map(({ type }) => type), ["dragEnter", "dragOver", "drop"]);
-  assert.deepEqual(drops[2].data, { items: [{ mimeType: "text/plain", data: "card-7" }], dragOperationsMask: 1 });
+  assert.deepEqual(drops[2].data, data);
 });
 
 test("a drop that fails cancels the drag, so the page does not wait for it, and gives the drag back to Chrome", async () => {

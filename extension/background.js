@@ -58,6 +58,22 @@ const FORBIDDEN_PARAMETERS = {
 // headers, post data, script stacks), which would only cross to the host and the agent for nothing.
 // Text is clipped to bound what one event can carry.
 const clip = (text, length = 10_000) => (typeof text === "string" && text.length > length ? text.slice(0, length) : text);
+// What Chrome hands over when it lets the debugger finish an HTML drag, which the drop sends back
+// whole. One message to Chrome can carry at most a megabyte, so a drag that holds more (a big
+// text/html copy of a selection, say) keeps the formats that fit in this many bytes, and a page
+// cannot send more than that this way.
+const DRAG_DATA_LIMIT = 800_000;
+function fitDragData(data) {
+  const items = [];
+  let size = 0;
+  for (const item of data.items ?? []) {
+    const itemSize = new TextEncoder().encode(JSON.stringify(item)).length;
+    if (size + itemSize > DRAG_DATA_LIMIT) continue;
+    items.push(item);
+    size += itemSize;
+  }
+  return { ...data, items };
+}
 const EVENT_FILTERS = {
   "Runtime.consoleAPICalled": (p) => ({
     type: p.type,
@@ -86,9 +102,7 @@ const EVENT_FILTERS = {
   "Page.frameNavigated": (p) => ({ frame: { id: p.frame.id, parentId: p.frame.parentId, loaderId: p.frame.loaderId, url: clip(p.frame.url, 2000) }, type: p.type }),
   "Page.loadEventFired": () => ({}),
   "Page.navigatedWithinDocument": (p) => ({ frameId: p.frameId, url: clip(p.url, 2000) }),
-  // What Chrome hands over when it lets the debugger finish an HTML drag. It is sent back whole with
-  // the drop, so it is not clipped.
-  "Input.dragIntercepted": (p) => ({ data: p.data }),
+  "Input.dragIntercepted": (p) => ({ data: fitDragData(p.data ?? {}) }),
   "Page.downloadWillBegin": (p) => ({ guid: p.guid, url: clip(p.url, 2000), suggestedFilename: clip(p.suggestedFilename, 500) }),
   "Page.downloadProgress": (p) => ({ guid: p.guid, totalBytes: p.totalBytes, receivedBytes: p.receivedBytes, state: p.state }),
 };

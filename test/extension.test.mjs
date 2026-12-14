@@ -712,6 +712,14 @@ test("events Browser uses are cut down to the fields it reads", async () => {
   assert.ok(JSON.stringify(cdpEvents(extension)).length < 3000, "the 100 KB of post data and the headers did not travel");
 });
 
+test("a drag that holds more than one message to Chrome can carry keeps the formats that fit", async () => {
+  const extension = loadExtension({ windows: [normalWindow(1)] });
+  const tabId = await attachedTab(extension);
+  const plain = { mimeType: "text/plain", data: "card-7" };
+  extension.fire.event(tabId, "Input.dragIntercepted", { data: { items: [{ mimeType: "text/html", data: "é".repeat(500_000) }, plain], dragOperationsMask: 1 } });
+  assert.deepEqual(cdpEvents(extension).at(-1).params, { data: { items: [plain], dragOperationsMask: 1 } }, "500,000 characters of é are a megabyte");
+});
+
 test("a very long console message or address is clipped before it travels", async () => {
   const extension = loadExtension({ windows: [normalWindow(1)] });
   const tabId = await attachedTab(extension);

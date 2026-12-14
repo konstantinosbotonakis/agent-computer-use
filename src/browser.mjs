@@ -27,10 +27,6 @@ const SNAPSHOT_MAX_LENGTH = 40_000;
 const FIND_LIMIT = 50;
 // A drag moves the pointer in this many steps, so a page that follows the pointer sees it move.
 const DRAG_STEPS = 5;
-// The drop of an HTML drag carries what the drag held, and one message to Chrome can carry at most a
-// megabyte. A drag that holds more, such as a big text/html copy of a selection, keeps the formats
-// that fit in this many bytes.
-const DRAG_DATA_LIMIT = 800_000;
 // A recording keeps at most this many frames, and this many bytes of them, so a long one, or one of a
 // very big viewport, does not fill the memory.
 const MAX_RECORDING_FRAMES = 300;
@@ -111,18 +107,6 @@ function truncate(text, limit) {
 }
 
 const megabytes = (bytes) => `${(bytes / 1_000_000).toFixed(1)} MB`;
-
-function fitDragData(data) {
-  const items = [];
-  let size = 0;
-  for (const item of data.items ?? []) {
-    const itemSize = Buffer.byteLength(JSON.stringify(item));
-    if (size + itemSize > DRAG_DATA_LIMIT) continue;
-    items.push(item);
-    size += itemSize;
-  }
-  return { ...data, items };
-}
 
 // Chrome does not say where it saved a download, so look in the Downloads folder, where it saves unless
 // the user chose another folder. When the name was taken, Chrome adds " (1)", " (2)" and so on. Only a
@@ -861,7 +845,8 @@ export class Browser {
       // The handed-over drag arrives as an event.
       await sleep(100);
       if (state.dragData) {
-        const data = fitDragData(state.dragData);
+        // The extension has left out what would not fit in one message back to Chrome.
+        const data = state.dragData;
         try {
           for (const type of ["dragEnter", "dragOver", "drop"]) await this.cdp(tabId, "Input.dispatchDragEvent", { type, x: end.x, y: end.y, data });
         } catch (error) {
