@@ -653,17 +653,26 @@ export class Browser {
     const state = await this.#ready(tabId, { allowDialog: true });
     if (!state.dialog) return "No dialog is open.";
     const { type, message } = state.dialog;
+    const answer = async () => {
+      const result = await this.cdp(tabId, "Page.handleJavaScriptDialog", { accept, promptText });
+      state.dialog = null;
+      return result;
+    };
+    let note = "";
     try {
-      await this.cdp(tabId, "Page.handleJavaScriptDialog", { accept, promptText });
+      if (type === "beforeunload" && accept) {
+        // Leaving lets the navigation that the dialog held go on. The wait starts before the
+        // answer is sent, so it sees every event of the page it leads to.
+        note = await this.#navigateAndWait(tabId, answer);
+      } else {
+        await answer();
+      }
     } catch (error) {
       // The page closed it first, or the debugger missed the closing event.
       if (!/no dialog/i.test(error.message)) throw error;
       state.dialog = null;
       return "No dialog is open.";
     }
-    state.dialog = null;
-    // Answering can let a navigation go on, such as the one a beforeunload held. Wait for it.
-    await this.#settle(tabId);
-    return `${accept ? "Accepted" : "Dismissed"} the JavaScript ${type} "${message}".`;
+    return `${accept ? "Accepted" : "Dismissed"} the JavaScript ${type} "${message}".${note ? ` ${note}` : ""}`;
   }
 }

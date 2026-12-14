@@ -256,7 +256,7 @@ export async function startMcpServer() {
     },
     ({ tabId, text, textGone, seconds, time, timeout }) => {
       const limit = seconds ?? time ?? (timeout && timeout / 1000);
-      if (!text && !textGone && !limit) throw new Error("Give text, textGone or seconds.");
+      if (!text && !textGone && !limit) throw new Error("Give text or textGone to wait for, or seconds (or time) to wait.");
       return browser.waitFor(tabId, { text, textGone, seconds: limit });
     },
   );
