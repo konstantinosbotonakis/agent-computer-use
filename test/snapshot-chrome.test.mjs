@@ -148,7 +148,7 @@ const manyButtons = (count) => Array.from({ length: count }, (_, number) => `<p>
 
 test("a huge page is cut between lines, within the limit", { skip }, async () => {
   const text = await snapshotOf(manyButtons(5000));
-  assert.match(text, /\[Snapshot truncated at 40000 characters\. Scroll or use evaluate to read the rest\.\]$/);
+  assert.match(text, /\[Snapshot truncated at 40000 characters\. Use find to look for an element, page_text or evaluate to read the rest, or scroll\.\]$/);
   const [body] = text.split("\n[Snapshot truncated");
   assert.ok(body.length <= 40_000, `${body.length} characters`);
   for (const line of body.split("\n").slice(3)) assert.match(line, /^\s*- (paragraph|button "Button number \d+" \[ref=e\d+\])$/, "every line is whole, including the last");
@@ -179,6 +179,6 @@ test("with evaluate turned off, the note on a cut snapshot does not send the age
   await snapshotOf(manyButtons(5000));
   await quiet.claimTab(tab);
   const text = await quiet.snapshot(tab);
-  assert.match(text, /\[Snapshot truncated at 40000 characters\. Scroll to read the rest\.\]$/);
+  assert.match(text, /\[Snapshot truncated at 40000 characters\. Use find to look for an element, page_text to read the rest, or scroll\.\]$/);
   assert.doesNotMatch(text, /evaluate/);
 });

@@ -3,9 +3,14 @@
 // sent as source text. Element references from the latest snapshot live in
 // globalThis.__agentComputerUseRefs inside that isolated world until the page navigates.
 
-export function snapshotPage({ maxLength }) {
-  const refs = new Map();
-  globalThis.__agentComputerUseRefs = refs;
+// With find ({ role, name }, lower case, either may be left out), it walks the page as a snapshot does
+// and assigns the same references, but returns only the lines of the elements that match. With read
+// ({ ref }), it returns the text that the page, or one element of the latest snapshot, shows, one
+// block per line, and leaves that snapshot's references as they are.
+export function snapshotPage({ maxLength, find, read }) {
+  const refs = read ? (globalThis.__agentComputerUseRefs ?? new Map()) : new Map();
+  if (!read) globalThis.__agentComputerUseRefs = refs;
+  const matches = [];
 
   const LEAF_ROLES = new Set([
     "button", "link", "checkbox", "radio", "switch", "tab", "menuitem", "menuitemcheckbox", "menuitemradio",
@@ -95,8 +100,9 @@ export function snapshotPage({ maxLength }) {
     return false;
   }
 
-  // What an element shows, like innerText but without hidden elements and invisible text.
-  function textOf(element) {
+  // What an element shows, like innerText but without hidden elements and invisible text. Blocks are
+  // set apart by separator.
+  function textOf(element, separator = " ") {
     const parts = [];
     const walk = (node) => {
       if (node.nodeType === Node.TEXT_NODE) {
@@ -106,9 +112,9 @@ export function snapshotPage({ maxLength }) {
       if (node.nodeType !== Node.ELEMENT_NODE || SKIPPED_TAGS.has(node.tagName) || isHidden(node) || isTransparent(node)) return;
       // Blocks and line breaks separate words, as they do in innerText.
       const separate = node.tagName === "BR" || !styleOf(node).display.startsWith("inline");
-      if (separate) parts.push(" ");
+      if (separate) parts.push(separator);
       for (const child of childNodesOf(node)) walk(child);
-      if (separate) parts.push(" ");
+      if (separate) parts.push(separator);
     };
     walk(element);
     return parts.join("");
@@ -180,7 +186,9 @@ export function snapshotPage({ maxLength }) {
       refs.set(ref, element);
       attributes.push("ref=" + ref);
     }
-    return attributes.length ? line + " [" + attributes.join("] [") + "]" : line;
+    const described = attributes.length ? line + " [" + attributes.join("] [") + "]" : line;
+    if (find && (!find.role || role === find.role) && (!find.name || (name ?? "").toLowerCase().includes(find.name))) matches.push(described);
+    return described;
   }
 
   function childNodesOf(element) {
@@ -253,6 +261,21 @@ export function snapshotPage({ maxLength }) {
     return { lines, plain: false };
   }
 
+  if (read) {
+    const root = read.ref ? refs.get(read.ref) : (document.body ?? document.documentElement);
+    if (!root?.isConnected) return { error: "Element " + read.ref + " is not on the page any more. Take a new snapshot." };
+    const lines = textOf(root, "\n")
+      .split("\n")
+      .map((line) => line.replace(/\s+/g, " ").trim())
+      .filter(Boolean);
+    let text = "";
+    for (const line of lines) {
+      if (text.length + line.length + 1 > maxLength) return { text, truncated: true };
+      text += (text ? "\n" : "") + line;
+    }
+    return { text, truncated: false };
+  }
+
   const header = ["Page: " + document.title, "URL: " + location.href, ""];
   const body = document.body;
   let lines = [];
@@ -260,6 +283,7 @@ export function snapshotPage({ maxLength }) {
     const result = visit(body, 0);
     lines = result.plain ? ["- text: " + quote(clean(textOf(body), 2000))] : result.lines;
   }
+  if (find) return { matches: matches.slice(0, 50), total: matches.length };
   let text = header.concat(lines).join("\n");
   const wasCut = truncated || text.length > maxLength;
   if (wasCut) {
@@ -270,12 +294,15 @@ export function snapshotPage({ maxLength }) {
   return { text, refCount: refs.size, truncated: wasCut };
 }
 
-export function locateElement({ ref }) {
+// Where to point the mouse for an element: its middle, in coordinates of the top-level page. It is
+// scrolled to the middle of the view first, unless scroll is false, as for the end of a drag, which
+// must not move the page away from where the drag starts. It must then be in view already.
+export function locateElement({ ref, scroll = true }) {
   const element = globalThis.__agentComputerUseRefs?.get(ref);
   if (!element || !element.isConnected) {
     return { error: "Element " + ref + " is not on the page any more. Take a new snapshot." };
   }
-  element.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+  if (scroll) element.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
   const rect = element.getBoundingClientRect();
   if (rect.width === 0 && rect.height === 0) {
     return { error: "Element " + ref + " has no size on the page, so it cannot be clicked. Use select_option for options of a <select>." };
@@ -304,7 +331,84 @@ export function locateElement({ ref }) {
     y += frameRect.top;
     frameWindow = frameWindow.parent;
   }
+  if (!scroll && (x < 0 || y < 0 || x > frameWindow.innerWidth || y > frameWindow.innerHeight)) {
+    return { error: "Element " + ref + " is not in view together with where the drag starts. Drag a shorter distance, or scroll so that both are in view." };
+  }
   return { x, y };
+}
+
+// Where an element is, in CSS pixels of the whole top-level page, after it is scrolled into view.
+export function elementBox({ ref }) {
+  const element = globalThis.__agentComputerUseRefs?.get(ref);
+  if (!element || !element.isConnected) {
+    return { error: "Element " + ref + " is not on the page any more. Take a new snapshot." };
+  }
+  element.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+  const rect = element.getBoundingClientRect();
+  if (rect.width === 0 || rect.height === 0) return { error: "Element " + ref + " has no size on the page, so there is nothing to capture." };
+  let x = rect.left;
+  let y = rect.top;
+  let frameWindow = element.ownerDocument.defaultView;
+  while (frameWindow.frameElement) {
+    const frameRect = frameWindow.frameElement.getBoundingClientRect();
+    x += frameRect.left;
+    y += frameRect.top;
+    frameWindow = frameWindow.parent;
+  }
+  return { x: x + frameWindow.scrollX, y: y + frameWindow.scrollY, width: rect.width, height: rect.height };
+}
+
+// Finds the file input that a reference stands for and keeps it for the upload that follows. Pages
+// often hide the input and show a button or label of their own, so the reference may also be that
+// label, an element with the input inside it, or, with no reference, the page's only file input.
+// The files then arrive in parts through receiveFilePart, and putChosenFiles puts them in the input.
+export function chooseFileInput({ ref, count }) {
+  const isFileInput = (element) => element?.tagName === "INPUT" && element.type === "file";
+  const all = [...document.querySelectorAll('input[type="file"]')];
+  let input = all.length === 1 ? all[0] : null;
+  if (ref) {
+    const element = globalThis.__agentComputerUseRefs?.get(ref);
+    if (!element || !element.isConnected) {
+      return { error: "Element " + ref + " is not on the page any more. Take a new snapshot." };
+    }
+    input = [element, element.control, element.querySelector?.('input[type="file"]')].find(isFileInput) ?? input;
+  }
+  if (!input) {
+    return { error: (ref ? "Element " + ref + " is not a file input, and the" : "The") + " page has " + all.length + " file inputs. Pass the ref of the input, or of the button or label that opens it." };
+  }
+  if (count > 1 && !input.multiple) return { error: "That file input takes one file." };
+  globalThis.__agentComputerUseFileInput = input;
+  globalThis.__agentComputerUseUpload = { files: [], parts: [] };
+  return { chosen: true };
+}
+
+// One part of a file, as base64. The last part of each file makes it a File.
+export function receiveFilePart({ data, name, type, last }) {
+  const upload = globalThis.__agentComputerUseUpload;
+  if (!upload) return { error: "The upload was interrupted, by a navigation perhaps. Try upload_file again." };
+  const bytes = atob(data);
+  const part = new Uint8Array(bytes.length);
+  for (let index = 0; index < bytes.length; index++) part[index] = bytes.charCodeAt(index);
+  upload.parts.push(part);
+  if (last) {
+    upload.files.push(new File(upload.parts, name, { type, lastModified: Date.now() }));
+    upload.parts = [];
+  }
+  return { received: true };
+}
+
+// Puts the received files in the input, as choosing them in the file picker would, events included.
+export function putChosenFiles() {
+  const input = globalThis.__agentComputerUseFileInput;
+  const upload = globalThis.__agentComputerUseUpload;
+  if (!input?.isConnected || !upload) return { error: "The file input is not on the page any more. Take a new snapshot." };
+  const transfer = new DataTransfer();
+  for (const file of upload.files) transfer.items.add(file);
+  input.files = transfer.files;
+  globalThis.__agentComputerUseUpload = null;
+  input.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+  input.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+  return { count: transfer.files.length };
 }
 
 // Scrolls an element to the middle of the view. Unlike locateElement it does not mind that something

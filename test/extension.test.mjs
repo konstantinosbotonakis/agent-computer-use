@@ -680,6 +680,10 @@ test("events Browser uses are cut down to the fields it reads", async () => {
   extension.fire.event(tabId, "Page.javascriptDialogClosed", { result: true, userInput: "" });
   extension.fire.event(tabId, "Runtime.exceptionThrown", { timestamp: 1, exceptionDetails: { exceptionId: 1, text: "Uncaught", lineNumber: 4, columnNumber: 2, url: "https://example.com/app.js", scriptId: "1", stackTrace: { callFrames: [] }, exception: { type: "object", description: "Error: bad\n  at x", objectId: "e" } } });
   extension.fire.event(tabId, "Runtime.executionContextsCleared", {});
+  const dragData = { items: [{ mimeType: "text/plain", data: "card 1" }], dragOperationsMask: 1 };
+  extension.fire.event(tabId, "Input.dragIntercepted", { data: dragData });
+  extension.fire.event(tabId, "Page.downloadWillBegin", { frameId: "F", guid: "g1", url: "https://example.com/report.pdf", suggestedFilename: "report.pdf" });
+  extension.fire.event(tabId, "Page.downloadProgress", { guid: "g1", totalBytes: 10, receivedBytes: 10, state: "completed" });
 
   const byMethod = Object.fromEntries(cdpEvents(extension).map(({ method, params }) => [method, params]));
   assert.deepEqual(byMethod["Network.requestWillBeSent"], { requestId: "r1", type: "XHR", request: { method: "POST", url: "https://example.com/api" } });
@@ -691,8 +695,11 @@ test("events Browser uses are cut down to the fields it reads", async () => {
     stackTrace: { callFrames: [{ url: "https://example.com/app.js", lineNumber: 9 }] },
   });
   assert.deepEqual(byMethod["Log.entryAdded"], { entry: { level: "error", text: "boom", url: "https://example.com/x" } });
-  assert.deepEqual(byMethod["Page.frameNavigated"], { frame: { id: "F", loaderId: "L" }, type: "Navigation" });
-  assert.deepEqual(byMethod["Page.navigatedWithinDocument"], { frameId: "F" });
+  assert.deepEqual(byMethod["Page.frameNavigated"], { frame: { id: "F", loaderId: "L", url: "https://example.com" }, type: "Navigation" });
+  assert.deepEqual(byMethod["Page.navigatedWithinDocument"], { frameId: "F", url: "https://example.com/#x" });
+  assert.deepEqual(byMethod["Input.dragIntercepted"], { data: dragData });
+  assert.deepEqual(byMethod["Page.downloadWillBegin"], { guid: "g1", url: "https://example.com/report.pdf", suggestedFilename: "report.pdf" });
+  assert.deepEqual(byMethod["Page.downloadProgress"], { guid: "g1", totalBytes: 10, receivedBytes: 10, state: "completed" });
   assert.deepEqual(byMethod["Page.javascriptDialogOpening"], { type: "alert", message: "Hi", defaultPrompt: "" });
   assert.deepEqual(byMethod["Page.frameStartedLoading"], { frameId: "F" });
   assert.deepEqual(byMethod["Page.frameStoppedLoading"], { frameId: "F" });

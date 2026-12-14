@@ -41,6 +41,10 @@ const ALLOWED_CDP_METHODS = new Set([
   "Input.dispatchMouseEvent",
   "Input.dispatchKeyEvent",
   "Input.insertText",
+  "Input.setInterceptDrags",
+  "Input.dispatchDragEvent",
+  "Emulation.setDeviceMetricsOverride",
+  "Emulation.clearDeviceMetricsOverride",
 ]);
 // Parameters of the allowed commands that give an agent more than the tools need: running a script
 // on every load of a page, and giving a script world access to every origin. (The second name is
@@ -77,9 +81,14 @@ const EVENT_FILTERS = {
   "Page.javascriptDialogClosed": () => ({}),
   "Page.frameStartedLoading": (p) => ({ frameId: p.frameId }),
   "Page.frameStoppedLoading": (p) => ({ frameId: p.frameId }),
-  "Page.frameNavigated": (p) => ({ frame: { id: p.frame.id, parentId: p.frame.parentId, loaderId: p.frame.loaderId }, type: p.type }),
+  "Page.frameNavigated": (p) => ({ frame: { id: p.frame.id, parentId: p.frame.parentId, loaderId: p.frame.loaderId, url: clip(p.frame.url, 2000) }, type: p.type }),
   "Page.loadEventFired": () => ({}),
-  "Page.navigatedWithinDocument": (p) => ({ frameId: p.frameId }),
+  "Page.navigatedWithinDocument": (p) => ({ frameId: p.frameId, url: clip(p.url, 2000) }),
+  // What Chrome hands over when it lets the debugger finish an HTML drag. It is sent back whole with
+  // the drop, so it is not clipped.
+  "Input.dragIntercepted": (p) => ({ data: p.data }),
+  "Page.downloadWillBegin": (p) => ({ guid: p.guid, url: clip(p.url, 2000), suggestedFilename: clip(p.suggestedFilename, 500) }),
+  "Page.downloadProgress": (p) => ({ guid: p.guid, totalBytes: p.totalBytes, receivedBytes: p.receivedBytes, state: p.state }),
 };
 // The addresses an agent can open, and navigate to: web pages, and data: pages, which have no access
 // to extension APIs, and exactly about:blank. Everything else is refused, including local files, the

@@ -1,0 +1,184 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import zlib from "node:zlib";
+import { test } from "node:test";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { animatedPng } from "../src/apng.mjs";
+import { Browser, parseSites, siteAllowed } from "../src/browser.mjs";
+import { createFakeBroker } from "./fake-broker.mjs";
+import { TEMP_ROOT } from "./temp-root.mjs";
+
+const CLI = fileURLToPath(new URL("../bin/agent-computer-use.mjs", import.meta.url));
+const mainFrame = (url) => ({ frame: { id: "main-frame", loaderId: "L", url } });
+
+test("AGENT_COMPUTER_USE_SITES lists sites, and a site includes its subdomains", () => {
+  assert.equal(parseSites(undefined), null);
+  assert.equal(parseSites(" , "), null);
+  const sites = parseSites("Example.com, *.shop.test  admin.local.");
+  assert.deepEqual(sites, ["example.com", "shop.test", "admin.local"]);
+  assert.equal(siteAllowed("https://example.com/a", sites), true);
+  assert.equal(siteAllowed("https://www.example.com/a", sites), true);
+  assert.equal(siteAllowed("https://eu.shop.test:8443/", sites), true);
+  assert.equal(siteAllowed("https://notexample.com/", sites), false, "only whole names");
+  assert.equal(siteAllowed("https://example.com.evil.test/", sites), false);
+  assert.equal(siteAllowed("about:blank", sites), true);
+  assert.equal(siteAllowed("data:text/html,hi", sites), true);
+  assert.equal(siteAllowed("not an address", sites), false);
+  assert.equal(siteAllowed("https://anything.test/", null), true, "no list allows every site");
+});
+
+test("with sites set, tools refuse other sites, and navigate leads a tab back", async () => {
+  let attaches = 0;
+  const broker = createFakeBroker({
+    ops: { "tabs.attach": () => ({ fresh: attaches++ === 0 }) },
+    cdp: { "Page.getFrameTree": { frameTree: { frame: { id: "main-frame", url: "https://example.com/" } } }, "Page.navigate": { frameId: "main-frame" } },
+  });
+  const browser = new Browser(broker, { sites: ["example.com"] });
+  await assert.rejects(browser.openTab({ url: "https://other.test/", group: "Task" }), /https:\/\/other\.test\/ is not on one of the sites in AGENT_COMPUTER_USE_SITES \(example\.com\)/);
+  assert.equal(broker.operations("tabs.open").length, 0, "no tab was opened");
+
+  await browser.claimTab(5);
+  assert.match(await browser.evaluate(5, { expression: "1" }), /Title/, "an allowed page works");
+  broker.cdpEvent(5, "Page.frameNavigated", mainFrame("https://other.test/landing"));
+  await assert.rejects(browser.evaluate(5, { expression: "1" }), /Tab 5 shows https:\/\/other\.test\/landing, which is not on one of the sites in AGENT_COMPUTER_USE_SITES \(example\.com\)\. Navigate back/);
+  await assert.rejects(browser.navigate(5, { url: "https://other.test/more" }), /not on one of the sites/);
+  assert.match(await browser.navigate(5, { url: "https://example.com/home" }), /Page:/, "navigate may lead it back");
+});
+
+test("an extension older than the MCP server says to run install again", async () => {
+  const broker = createFakeBroker({
+    cdp: {
+      "Emulation.setDeviceMetricsOverride": () => {
+        throw new Error("The DevTools command Emulation.setDeviceMetricsOverride is not allowed. Agent Computer Use only sends the commands its tools need.");
+      },
+    },
+  });
+  const browser = new Browser(broker);
+  await browser.claimTab(5);
+  await assert.rejects(browser.setViewport(5, { width: 400, height: 800 }), /is not allowed\..*older than this MCP server\. Run the install command again/);
+});
+
+test("viewport is applied again when the debugger attaches afresh, because Chrome forgets it", async () => {
+  let fresh = false;
+  const broker = createFakeBroker({ ops: { "tabs.attach": () => ({ fresh }) } });
+  const browser = new Browser(broker);
+  await browser.claimTab(5);
+  await browser.setViewport(5, { width: 390, height: 844, mobile: true });
+  assert.equal(broker.commands("Emulation.setDeviceMetricsOverride").length, 1);
+  fresh = true;
+  await browser.evaluate(5, { expression: "1" });
+  assert.deepEqual(broker.commands("Emulation.setDeviceMetricsOverride")[1], ["Emulation.setDeviceMetricsOverride", { width: 390, height: 844, mobile: true, deviceScaleFactor: 0 }]);
+  fresh = false;
+  await browser.setViewport(5, {});
+  assert.equal(broker.commands("Emulation.clearDeviceMetricsOverride").length, 1);
+});
+
+test("downloads waits for a download, and finds the file in Downloads under the name Chrome gave it", async () => {
+  const home = fs.mkdtempSync(path.join(TEMP_ROOT, "acu-home-"));
+  const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+  process.env.HOME = home;
+  process.env.USERPROFILE = home;
+  try {
+    fs.mkdirSync(path.join(home, "Downloads"));
+    const old = path.join(home, "Downloads", "report.pdf");
+    fs.writeFileSync(old, "an older download of the same name");
+    fs.utimesSync(old, new Date("2020-01-01"), new Date("2020-01-01"));
+    const broker = createFakeBroker();
+    const browser = new Browser(broker);
+    await browser.claimTab(5);
+    broker.cdpEvent(5, "Page.downloadWillBegin", { guid: "g", url: "https://example.com/report.pdf", suggestedFilename: "report.pdf" });
+    broker.cdpEvent(5, "Page.downloadProgress", { guid: "g", totalBytes: 3_000_000, receivedBytes: 1_000_000, state: "inProgress" });
+    assert.equal(await browser.downloads(5, {}), "- report.pdf: downloading, 1.0 MB of 3.0 MB. From https://example.com/report.pdf");
+    setTimeout(() => {
+      fs.writeFileSync(path.join(home, "Downloads", "report (1).pdf"), "new");
+      broker.cdpEvent(5, "Page.downloadProgress", { guid: "g", totalBytes: 3_000_000, receivedBytes: 3_000_000, state: "completed" });
+    }, 300);
+    const started = Date.now();
+    const listed = await browser.downloads(5, { seconds: 5 });
+    assert.ok(Date.now() - started < 3000, "it returned once the download finished");
+    assert.equal(listed, `- report.pdf: finished, 3.0 MB, saved as ${path.join(home, "Downloads", "report (1).pdf")}. From https://example.com/report.pdf`);
+  } finally {
+    Object.assign(process.env, saved);
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+async function startServer(t, capabilities, onQuestion) {
+  const stateDir = fs.mkdtempSync(path.join(TEMP_ROOT, "acu-"));
+  const client = new Client({ name: "test", version: "1" }, { capabilities });
+  if (onQuestion) client.setRequestHandler(ElicitRequestSchema, onQuestion);
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: [CLI, "mcp"], env: { ...process.env, AGENT_COMPUTER_USE_HOME: stateDir } }));
+  t.after(async () => {
+    await client.close();
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  });
+  return client;
+}
+
+test("ask_user asks through the agent app and returns the answer", async (t) => {
+  const asked = [];
+  const client = await startServer(t, { elicitation: {} }, ({ params }) => {
+    asked.push(params);
+    return { action: "accept", content: { answer: "Use the EU store" } };
+  });
+  const result = await client.callTool({ name: "ask_user", arguments: { question: "Which store?", choices: ["Use the EU store", "Use the UK store"] } });
+  assert.equal(result.content[0].text, "The user answered: Use the EU store");
+  assert.equal(asked[0].message, "Which store?");
+  assert.deepEqual(asked[0].requestedSchema.properties.answer.enum, ["Use the EU store", "Use the UK store"]);
+
+  const declined = await startServer(t, { elicitation: {} }, () => ({ action: "decline" }));
+  assert.equal((await declined.callTool({ name: "ask_user", arguments: { question: "Go on?" } })).content[0].text, "The user declined to answer.");
+});
+
+test("ask_user says so when the agent app cannot show questions", async (t) => {
+  const client = await startServer(t, {});
+  const result = await client.callTool({ name: "ask_user", arguments: { question: "Which store?" } });
+  assert.equal(result.isError, true);
+  assert.match(result.content[0].text, /cannot show questions from MCP servers/);
+});
+
+test("animatedPng puts PNG frames together with valid chunks and checksums", () => {
+  const crc = (buffer) => {
+    let value = 0xffffffff;
+    for (const byte of buffer) {
+      value ^= byte;
+      for (let k = 0; k < 8; k++) value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
+    }
+    return (value ^ 0xffffffff) >>> 0;
+  };
+  const chunkOf = (type, data) => {
+    const body = Buffer.concat([Buffer.from(type, "ascii"), data]);
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(data.length);
+    const sum = Buffer.alloc(4);
+    sum.writeUInt32BE(crc(body));
+    return Buffer.concat([length, body, sum]);
+  };
+  // A 2×1 RGB image of one colour.
+  const pngOf = (red) => {
+    const header = Buffer.alloc(13);
+    header.writeUInt32BE(2, 0);
+    header.writeUInt32BE(1, 4);
+    header[8] = 8;
+    header[9] = 2;
+    const pixels = zlib.deflateSync(Buffer.from([0, red, 0, 0, red, 0, 0]));
+    return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunkOf("IHDR", header), chunkOf("IDAT", pixels), chunkOf("IEND", Buffer.alloc(0))]);
+  };
+  const animated = animatedPng([{ png: pngOf(255), delayMs: 700 }, { png: pngOf(0), delayMs: 2000 }]);
+  const chunks = [];
+  for (let offset = 8; offset < animated.length; ) {
+    const length = animated.readUInt32BE(offset);
+    const type = animated.toString("ascii", offset + 4, offset + 8);
+    assert.equal(animated.readUInt32BE(offset + 8 + length), crc(animated.subarray(offset + 4, offset + 8 + length)), type + " checksum");
+    chunks.push({ type, data: animated.subarray(offset + 8, offset + 8 + length) });
+    offset += 12 + length;
+  }
+  assert.deepEqual(chunks.map(({ type }) => type), ["IHDR", "acTL", "fcTL", "IDAT", "fcTL", "fdAT", "IEND"]);
+  assert.equal(chunks[1].data.readUInt32BE(0), 2, "two frames");
+  assert.deepEqual([chunks[2].data.readUInt32BE(0), chunks[4].data.readUInt32BE(0), chunks[5].data.readUInt32BE(0)], [0, 1, 2], "sequence numbers");
+  assert.deepEqual([chunks[2].data.readUInt16BE(20), chunks[4].data.readUInt16BE(20)], [700, 2000], "delays in milliseconds");
+});
