@@ -657,6 +657,7 @@ test("events Browser uses are cut down to the fields it reads", async () => {
   extension.fire.event(tabId, "Network.requestWillBeSent", {
     requestId: "r1",
     type: "XHR",
+    frameId: "F",
     loaderId: "l",
     request: { method: "POST", url: "https://example.com/api", headers, postData: "p".repeat(100_000) },
     initiator: { type: "script", stack: { callFrames: Array.from({ length: 100 }, () => ({ url: "u", functionName: "f" })) } },
@@ -687,7 +688,7 @@ test("events Browser uses are cut down to the fields it reads", async () => {
   extension.fire.event(tabId, "Page.downloadProgress", { guid: "g1", totalBytes: 10, receivedBytes: 10, state: "completed" });
 
   const byMethod = Object.fromEntries(cdpEvents(extension).map(({ method, params }) => [method, params]));
-  assert.deepEqual(byMethod["Network.requestWillBeSent"], { requestId: "r1", type: "XHR", request: { method: "POST", url: "https://example.com/api" } });
+  assert.deepEqual(byMethod["Network.requestWillBeSent"], { requestId: "r1", type: "XHR", frameId: "F", request: { method: "POST", url: "https://example.com/api" } });
   assert.deepEqual(byMethod["Network.responseReceived"], { requestId: "r1", response: { status: 204 } });
   assert.deepEqual(byMethod["Network.loadingFailed"], { requestId: "r2", canceled: false, errorText: "net::ERR_FAILED" });
   assert.deepEqual(byMethod["Runtime.consoleAPICalled"], {

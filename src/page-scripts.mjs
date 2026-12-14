@@ -528,6 +528,6 @@ export function describePage() {
 // checked is neither read nor acted on.
 export function runOnSite(pageFunction, args, sites) {
   const host = location.hostname.toLowerCase();
-  const onSite = !sites || location.protocol === "data:" || location.href === "about:blank" || sites.some((site) => host === site || host.endsWith("." + site));
+  const onSite = !sites || location.href === "about:blank" || sites.some((site) => host === site || host.endsWith("." + site));
   return onSite ? pageFunction(args) : { offSite: location.href };
 }

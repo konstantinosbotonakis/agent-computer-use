@@ -135,7 +135,7 @@ Set these in the `env` of the agent's MCP server entry. They are all optional.
 | `AGENT_COMPUTER_USE_ALLOW_EVALUATE` | Set to `0` or `false` to leave out `evaluate`. See [Security](#security). |
 | `AGENT_COMPUTER_USE_ALLOW_PROFILE_SWITCH` | Set to `0` or `false` to leave out `profile_use` and the `profile` option of `tab_open`, so agents stay where they start, and to make `profiles_list` show only the profile they are in. See [Security](#security). |
 | `AGENT_COMPUTER_USE_ALLOW_UPLOAD` | Set to `0` or `false` to leave out `upload_file`. See [Security](#security). |
-| `AGENT_COMPUTER_USE_SITES` | The sites agents may use, separated by commas, such as `example.com, shop.test`. A site includes its subdomains. Tools refuse other addresses, and a tab that ends up elsewhere, except `navigate`, which can lead it back. Without it, every site is allowed. See [Security](#security). |
+| `AGENT_COMPUTER_USE_SITES` | The sites agents may use, separated by commas, such as `example.com, shop.test`. A site includes its subdomains. Tools refuse other addresses, and a tab that ends up elsewhere, except `navigate`, which can lead it back. `data:` pages are refused too, since they can run any script, and `about:blank` is allowed. Without it, every site is allowed. See [Security](#security). |
 | `AGENT_COMPUTER_USE_HOME` | Where the host, extension, sockets and desktop helper live. Defaults to `~/.agent-computer-use`. Set it when you run `install`, which writes it into the host launcher (Chrome starts the host with no environment of its own), and set it the same way in your agent's MCP server entry, so that they use the same folder. |
 
 ## Tools

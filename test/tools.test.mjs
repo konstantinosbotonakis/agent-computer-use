@@ -28,7 +28,8 @@ test("AGENT_COMPUTER_USE_SITES lists sites, and a site includes its subdomains",
   assert.equal(siteAllowed("https://notexample.com/", sites), false, "only whole names");
   assert.equal(siteAllowed("https://example.com.evil.test/", sites), false);
   assert.equal(siteAllowed("about:blank", sites), true);
-  assert.equal(siteAllowed("data:text/html,hi", sites), true);
+  assert.equal(siteAllowed("data:text/html,hi", sites), false, "a data: page can run any script");
+  assert.equal(siteAllowed("data:text/html,hi", null), true);
   assert.equal(siteAllowed("not an address", sites), false);
   assert.equal(siteAllowed("https://anything.test/", null), true, "no list allows every site");
 });
@@ -156,6 +157,8 @@ test("what a page on another site logs, requests or downloads is not kept for la
   const browser = new Browser(broker, { sites: ["example.com"] });
   await browser.claimTab(5);
   const visit = (page) => {
+    // The navigation's own request comes first, while the tab still shows the page it leaves.
+    broker.cdpEvent(5, "Network.requestWillBeSent", { requestId: `${page}-page`, type: "Document", frameId: "main-frame", request: { method: "GET", url: `https://${page}/` } });
     broker.cdpEvent(5, "Page.frameNavigated", mainFrame(`https://${page}/`));
     broker.cdpEvent(5, "Runtime.consoleAPICalled", { type: "log", args: [{ type: "string", value: `log on ${page}` }] });
     broker.cdpEvent(5, "Network.requestWillBeSent", { requestId: page, type: "Fetch", request: { method: "GET", url: `https://${page}/api` } });

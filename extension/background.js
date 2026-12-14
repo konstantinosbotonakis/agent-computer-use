@@ -92,7 +92,7 @@ const EVENT_FILTERS = {
   // Which script context is a frame's own, so that evaluate runs only in the page it checked.
   "Runtime.executionContextCreated": (p) => ({ context: { id: p.context?.id, auxData: { frameId: p.context?.auxData?.frameId, isDefault: p.context?.auxData?.isDefault } } }),
   "Log.entryAdded": (p) => ({ entry: { level: p.entry.level, text: clip(p.entry.text), url: p.entry.url } }),
-  "Network.requestWillBeSent": (p) => ({ requestId: p.requestId, type: p.type, request: { method: p.request.method, url: clip(p.request.url, 2000) } }),
+  "Network.requestWillBeSent": (p) => ({ requestId: p.requestId, type: p.type, frameId: p.frameId, request: { method: p.request.method, url: clip(p.request.url, 2000) } }),
   "Network.responseReceived": (p) => ({ requestId: p.requestId, response: { status: p.response.status } }),
   "Network.loadingFailed": (p) => ({ requestId: p.requestId, canceled: p.canceled, errorText: p.errorText }),
   "Page.javascriptDialogOpening": (p) => ({ type: p.type, message: clip(p.message), defaultPrompt: clip(p.defaultPrompt) }),

@@ -88,7 +88,8 @@ export function parseSites(text) {
   return sites.length ? sites : null;
 }
 
-// about:blank and data: pages belong to no site, so they stay allowed.
+// about:blank, the page a new tab starts on, belongs to no site, so it stays allowed. data: pages do
+// not: they can run scripts of any kind, such as one that sends a file it is given elsewhere.
 export function siteAllowed(url, sites) {
   if (!sites) return true;
   let parsed;
@@ -97,7 +98,7 @@ export function siteAllowed(url, sites) {
   } catch {
     return false;
   }
-  if (parsed.protocol === "data:" || parsed.href === "about:blank") return true;
+  if (parsed.href === "about:blank") return true;
   const host = parsed.hostname.toLowerCase();
   return sites.some((site) => host === site || host.endsWith("." + site));
 }
@@ -259,7 +260,10 @@ export class Browser {
   }
 
   #handleDevToolsEvent(state, method, params) {
-    if (RECORDED_EVENTS.has(method) && !this.#onSite(state)) return;
+    // A navigation's own request comes before Chrome says the main frame went, while the tab still
+    // shows the page it leaves.
+    const offSiteNavigation = method === "Network.requestWillBeSent" && params.type === "Document" && params.frameId === state.mainFrameId && !siteAllowed(params.request.url, this.#sites);
+    if (RECORDED_EVENTS.has(method) && (!this.#onSite(state) || offSiteNavigation)) return;
     // Events from iframes carry their own frame id, and must not end a wait for the page.
     const isMainFrame = (frameId) => !state.mainFrameId || frameId === state.mainFrameId;
     switch (method) {
