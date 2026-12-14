@@ -44,6 +44,7 @@ export async function startMcpServer() {
     claim: claimAllowed,
     evaluate: evaluateAllowed,
     sites: parseSites(process.env.AGENT_COMPUTER_USE_SITES),
+    removeExtensionFrames: toolAllowed("AGENT_COMPUTER_USE_REMOVE_EXTENSION_FRAMES"),
   });
   const server = new McpServer({ name: "agent-computer-use", version });
   const checkUrl = (url) => {
@@ -57,6 +58,8 @@ export async function startMcpServer() {
         return typeof result === "string" ? textResult(result) : result;
       } catch (error) {
         return errorResult(error);
+      } finally {
+        if (typeof args?.tabId === "number") browser.idle(args.tabId);
       }
     });
   }

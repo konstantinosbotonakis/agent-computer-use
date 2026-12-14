@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import { after, before, test } from "node:test";
 import { Browser } from "../src/browser.mjs";
 import { ChromeFixture, findChrome } from "./headless-chrome.mjs";
@@ -142,7 +143,8 @@ test("only elements an agent can act on keep their place when transparent, not a
   assert.match(text, /\bbutton\b.*\[ref=e\d+\]/, "a transparent button is still a control");
 });
 
-import { snapshotPage } from "../src/page-scripts.mjs";
+const PAGE_SCRIPTS = fs.readFileSync(new URL("../extension/page-scripts.js", import.meta.url), "utf8");
+const snapshotWithin = (maxLength) => `${PAGE_SCRIPTS}\nJSON.stringify(globalThis.agentComputerUsePage.snapshotPage({ maxLength: ${maxLength} }))`;
 
 const manyButtons = (count) => Array.from({ length: count }, (_, number) => `<p><button>Button number ${number}</button></p>`).join("");
 
@@ -156,7 +158,7 @@ test("a huge page is cut between lines, within the limit", { skip }, async () =>
 
 test("the walk stops when the budget is spent, instead of describing everything first", { skip }, async () => {
   await snapshotOf(manyButtons(5000));
-  const { refCount, text } = JSON.parse(await browser.evaluate(tab, { expression: `JSON.stringify((${snapshotPage.toString()})({ maxLength: 2000 }))` }).then(JSON.parse));
+  const { refCount, text } = JSON.parse(await browser.evaluate(tab, { expression: snapshotWithin(2000) }).then(JSON.parse));
   assert.ok(refCount < 150, `${refCount} elements were described for a 2000 character outline`);
   assert.ok(text.length < 2200);
 });
@@ -169,7 +171,7 @@ test("a small page is not marked as truncated", { skip }, async () => {
 
 test("a page that only just fits is complete, and the limit applies to the outline", { skip }, async () => {
   await snapshotOf(manyButtons(40));
-  const result = JSON.parse(await browser.evaluate(tab, { expression: `JSON.stringify((${snapshotPage.toString()})({ maxLength: 100000 }))` }).then(JSON.parse));
+  const result = JSON.parse(await browser.evaluate(tab, { expression: snapshotWithin(100000) }).then(JSON.parse));
   assert.equal(result.refCount, 40);
   assert.doesNotMatch(result.text, /truncated/);
 });

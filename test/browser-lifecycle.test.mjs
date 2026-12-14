@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Browser } from "../src/browser.mjs";
-import { createFakeBroker } from "./fake-broker.mjs";
+import { createFakeBroker, pageCall } from "./fake-broker.mjs";
 
 test("after the user stops the agent on a tab, tools refuse it until the tab is claimed again", async () => {
   const broker = createFakeBroker();
@@ -42,7 +42,7 @@ function pageBroker(options) {
     ops: { "tabs.attach": () => ({ fresh: control.attachFresh }) },
     cdp: {
       "Runtime.evaluate": ({ expression }) => {
-        const name = ["snapshotPage", "locateElement", "describePage"].find((candidate) => expression.includes(`function ${candidate}`));
+        const name = pageCall(expression)?.name;
         const answer = control.pageScript[name]?.() ?? (name === "snapshotPage" ? { text: "Page: T", refCount: 1 } : { title: "Title", url: "https://example.com/" });
         return { result: { value: answer } };
       },
@@ -120,8 +120,9 @@ test("a reset before any snapshot adds no note", async () => {
   await assert.rejects(browser.click(5, { ref: "e1" }), (error) => !/reset/.test(error.message));
 });
 
-// openTab waits for the document with Runtime.evaluate calls that carry no context id.
-const isReadyStateCheck = ({ expression }) => expression.includes("document.readyState");
+// Without site access, openTab waits for the document with the page function documentState, run
+// through the debugger.
+const isReadyStateCheck = ({ expression }) => pageCall(expression)?.name === "documentState";
 const readyState = (readyState, url = "https://example.com/") => ({ result: { value: { readyState, url } } });
 
 test("open_tab asks again when the page replaces its execution context while loading", async () => {

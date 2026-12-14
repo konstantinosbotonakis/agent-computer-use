@@ -12,6 +12,12 @@ const RECONNECT_DELAY_MS = 10 * 1000;
 // Chrome shows its "started debugging this browser" bar while the debugger is attached, so
 // the worker detaches from a tab once its agent has been quiet for this long.
 const IDLE_DETACH_MS = 2 * 60 * 1000;
+// After each tool call, an agent that will not need the debugger until its next one asks for it to
+// go this soon instead (see markIdle), so the bar shows only while agents act.
+const QUICK_DETACH_MS = 20 * 1000;
+// Site access, an optional permission the user turns on in the popup, lets the worker run
+// page-scripts.js and indicator.js in agents' tabs through chrome.scripting, without the debugger.
+const SITE_ACCESS = { origins: ["http://*/*", "https://*/*"] };
 // install writes a build id next to the extension's files and the host's. The worker reads its own
 // once, when it starts, and the host's comes with each answer to a ping, sent this often. When they
 // differ, install has replaced the files since this extension was loaded, and it reloads itself.
@@ -125,6 +131,17 @@ const ownBuildId = (async () => {
     return "";
   }
 })();
+// The SHA-256 digest of page-scripts.js. Browser calls its functions by name, so the worker runs them
+// only for a Browser whose copy of the file is the same.
+const ownPageScripts = (async () => {
+  try {
+    const text = await (await fetch(chrome.runtime.getURL("page-scripts.js"))).text();
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+    return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  } catch {
+    return "";
+  }
+})();
 
 // Reloads the extension, once for each build the host reports, so a host whose build never matches
 // (an extension loaded from another folder, say) cannot make it reload again and again.
@@ -161,6 +178,9 @@ const nonDiscardable = new Set(); // ids of the tabs that were marked autoDiscar
 const freshFor = new Map(); // tab id -> the agent that was last told the debugger had just attached
 const detachTimers = new Map(); // attached tab id -> idle detach timer
 const pendingAttaches = new Map(); // tab id -> attach promise
+// The downloads and dialogs of attached tabs that are not over yet: tab id -> set of download ids and
+// "dialog". Only the debugger reports how they end, so it stays attached until they do.
+const unfinished = new Map();
 
 function connectHost() {
   if (hostPort) return;
@@ -357,6 +377,7 @@ async function claimTab(agent, { tabId }, isLive) {
   const owner = tabOwners.get(tabId);
   if (owner !== undefined && owner !== agent) throw new Error(`Tab ${tabId} is controlled by another agent.`);
   tabOwners.set(tabId, agent);
+  showIndicator(tabId);
   return { tabId };
 }
 
@@ -373,9 +394,9 @@ async function closeTab(agent, { tabId }) {
 //
 // It is also fresh the first time a new owner asks, because the domains the last owner enabled
 // belong to its state, not the new owner's, even if the debugger stayed attached in between.
-async function attachTab(agent, { tabId }) {
+async function attachTab(agent, { tabId, removeExtensionFrames = false }) {
   requireOwnedTab(agent, tabId);
-  const attached = await ensureAttached(tabId);
+  const attached = await ensureAttached(tabId, { removeExtensionFrames });
   requireOwnedTab(agent, tabId);
   scheduleIdleDetach(tabId);
   const fresh = attached || freshFor.get(tabId) !== agent;
@@ -383,14 +404,14 @@ async function attachTab(agent, { tabId }) {
   return { fresh };
 }
 
-async function ensureAttached(tabId) {
+async function ensureAttached(tabId, { removeExtensionFrames = false } = {}) {
   if (detachTimers.has(tabId)) return false;
   if (!pendingAttaches.has(tabId)) {
     // Not an extension's page, not the browser's own: the debugger would let an agent into those.
     const attach = chrome.tabs
       .get(tabId)
       .then(requireControllable)
-      .then(() => chrome.debugger.attach({ tabId }, DEBUGGER_PROTOCOL_VERSION))
+      .then(() => attachDebugger(tabId, removeExtensionFrames))
       .then(() => {
         // The agent can let go of the tab while the attach is under way. Do not keep the debugger
         // (and Chrome's debugging bar) on a tab nobody uses.
@@ -409,9 +430,51 @@ async function ensureAttached(tabId) {
   return false;
 }
 
-function scheduleIdleDetach(tabId) {
+// Chrome refuses the debugger on a page that shows a frame of another extension, such as a password
+// manager's offer to save a login. With site access, and unless the agent turned it off, those frames
+// are removed and the debugger tried again.
+async function attachDebugger(tabId, removeExtensionFrames) {
+  try {
+    await chrome.debugger.attach({ tabId }, DEBUGGER_PROTOCOL_VERSION);
+  } catch (error) {
+    if (!removeExtensionFrames || !/different extension/.test(error.message) || !(await clearExtensionFrames(tabId))) throw error;
+    await chrome.debugger.attach({ tabId }, DEBUGGER_PROTOCOL_VERSION);
+  }
+}
+
+// Returns how many frames were removed.
+async function clearExtensionFrames(tabId) {
+  if (!(await hasSiteAccess())) return 0;
+  const results = await chrome.scripting
+    .executeScript({ target: { tabId, allFrames: true }, func: removeFramesOfOtherExtensions, args: [chrome.runtime.id] })
+    .catch(() => []);
+  return results.reduce((removed, { result }) => removed + (result ?? 0), 0);
+}
+
+// Runs in each frame of the page, so it uses nothing else from this file. Some extensions keep their
+// frames in closed shadow roots, which only an extension's script can open.
+function removeFramesOfOtherExtensions(ownId) {
+  let removed = 0;
+  const visit = (root) => {
+    for (const element of root.querySelectorAll("*")) {
+      const shadowRoot = chrome.dom.openOrClosedShadowRoot(element);
+      if (shadowRoot) visit(shadowRoot);
+      const source = element.tagName === "IFRAME" || element.tagName === "FRAME" ? element.src : "";
+      if (source.startsWith("chrome-extension://") && !source.startsWith(`chrome-extension://${ownId}/`)) {
+        element.remove();
+        removed++;
+      }
+    }
+  };
+  visit(document);
+  return removed;
+}
+
+// A download or dialog that is not over yet holds the debugger whatever the delay.
+function scheduleIdleDetach(tabId, delay = IDLE_DETACH_MS) {
   clearTimeout(detachTimers.get(tabId));
-  detachTimers.set(tabId, setTimeout(() => detachTab(tabId), IDLE_DETACH_MS));
+  const detachUnlessBusy = () => (unfinished.get(tabId)?.size ? scheduleIdleDetach(tabId, delay) : detachTab(tabId));
+  detachTimers.set(tabId, setTimeout(detachUnlessBusy, delay));
 }
 
 function detachTab(tabId) {
@@ -419,7 +482,88 @@ function detachTab(tabId) {
   clearTimeout(detachTimers.get(tabId));
   detachTimers.delete(tabId);
   freshFor.delete(tabId);
+  unfinished.delete(tabId);
   chrome.debugger.detach({ tabId }).catch(() => {});
+}
+
+// An agent has finished a tool call and needs nothing from the debugger until its next one.
+function markIdle(agent, { tabId }) {
+  requireOwnedTab(agent, tabId);
+  if (detachTimers.get(tabId)) scheduleIdleDetach(tabId, QUICK_DETACH_MS);
+  return {};
+}
+
+function noteUnfinished(tabId, method, params) {
+  const pending = unfinished.get(tabId) ?? new Set();
+  switch (method) {
+    case "Page.downloadWillBegin":
+      pending.add(params.guid);
+      break;
+    case "Page.downloadProgress":
+      if (params.state !== "inProgress") pending.delete(params.guid);
+      break;
+    case "Page.javascriptDialogOpening":
+      pending.add("dialog");
+      break;
+    case "Page.javascriptDialogClosed":
+      pending.delete("dialog");
+      break;
+    default:
+      return;
+  }
+  unfinished.set(tabId, pending);
+}
+
+const hasSiteAccess = () => chrome.permissions.contains(SITE_ACCESS).catch(() => false);
+
+// Runs a function of page-scripts.js in the tab's top frame, in the extension's own script world. That
+// world lasts until the page navigates, with or without the debugger, and so do the references of a
+// snapshot kept in it. Answers { ran: false } with the reason when it cannot, and Browser then runs the
+// function through the debugger: when the user has not given site access, when Browser's copy of the
+// file differs, or on a page Chrome lets no extension script, such as a blank or data: page.
+async function runPageScript(agent, { tabId, name, args = {}, scripts }) {
+  requireOwnedTab(agent, tabId);
+  const tab = await chrome.tabs.get(tabId);
+  requireControllable(tab);
+  const unavailable = (reason) => ({ ran: false, reason, url: tab.url, status: tab.status });
+  if (!scripts || scripts !== (await ownPageScripts)) return unavailable("scripts");
+  if (!(await hasSiteAccess())) return unavailable("site access");
+  if (!/^https?:/.test(tab.url ?? "")) return unavailable("page");
+  const target = { tabId, frameIds: [0] };
+  const run = async () => (await chrome.scripting.executeScript({ target, func: callPageFunction, args: [name, args] }))[0]?.result;
+  let result;
+  try {
+    result = await run();
+    if (result?.missing) {
+      await chrome.scripting.executeScript({ target, files: ["page-scripts.js"] });
+      result = await run();
+    }
+  } catch (error) {
+    if (/Cannot access/.test(error.message)) return unavailable("page");
+    throw error;
+  }
+  requireOwnedTab(agent, tabId);
+  return { ran: true, value: result, url: tab.url };
+}
+
+// Runs in the page, so it uses nothing else from this file.
+function callPageFunction(name, args) {
+  const page = globalThis.agentComputerUsePage;
+  if (!page) return { missing: true };
+  return Object.hasOwn(page, name) ? page[name](args) : { error: `page-scripts.js has no function ${name}.` };
+}
+
+// The marks of indicator.js, on a page an agent controls, when the extension has site access.
+async function showIndicator(tabId) {
+  if (!(await hasSiteAccess()) || !tabOwners.has(tabId)) return;
+  await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, files: ["indicator.js"] }).catch(() => {});
+  // The agent can let go of the tab while the marks go in, after they were asked to come off.
+  if (!tabOwners.has(tabId)) hideIndicator(tabId);
+}
+
+// A message, since the user may just have taken site access back, and then no script can run there.
+function hideIndicator(tabId) {
+  chrome.tabs.sendMessage(tabId, { type: "hide-indicator" }, { frameId: 0 }).catch(() => {});
 }
 
 async function sendCommand(agent, { tabId, method, params }) {
@@ -448,6 +592,7 @@ async function sendCommand(agent, { tabId, method, params }) {
 function releaseTab(tabId) {
   // The tab is the user's again, and Chrome may discard it to save memory, as it does any tab.
   if (nonDiscardable.delete(tabId)) chrome.tabs.update(tabId, { autoDiscardable: true }).catch(() => {});
+  if (tabOwners.has(tabId)) hideIndicator(tabId);
   detachTab(tabId);
   tabOwners.delete(tabId);
   freshFor.delete(tabId);
@@ -536,7 +681,9 @@ const operations = {
   "tabs.claim": claimTab,
   "tabs.close": closeTab,
   "tabs.attach": attachTab,
+  "tabs.idle": markIdle,
   "cdp.send": sendCommand,
+  "page.run": runPageScript,
 };
 
 chrome.debugger.onEvent.addListener((source, method, params) => {
@@ -547,6 +694,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     releaseTab(source.tabId);
     return;
   }
+  noteUnfinished(source.tabId, method, params ?? {});
   const filter = Object.hasOwn(EVENT_FILTERS, method) ? EVENT_FILTERS[method] : undefined;
   if (filter) notifyOwner(source.tabId, "cdp.event", { method, params: filter(params ?? {}) });
 });
@@ -555,6 +703,7 @@ chrome.debugger.onDetach.addListener((source, reason) => {
   clearTimeout(detachTimers.get(source.tabId));
   detachTimers.delete(source.tabId);
   freshFor.delete(source.tabId);
+  unfinished.delete(source.tabId);
   // "canceled_by_user" means the user dismissed Chrome's debugging bar to stop the agent. The tab
   // stops being the agent's, so no later command attaches to it again. The user has to ask for
   // the tab to be claimed again.
@@ -574,6 +723,29 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   nonDiscardable.delete(tabId);
   notifyOwner(tabId, "tab.closed");
   releaseTab(tabId);
+});
+
+// Agents learn where their tabs go while the debugger is off too. A tab that goes to a page agents may
+// not control is let go of, as the debugger's events do, and a page that loads gets the marks.
+chrome.tabs.onUpdated.addListener((tabId, change) => {
+  if (!tabOwners.has(tabId)) return;
+  if (change.url !== undefined && !isControllableAddress(change.url)) {
+    notifyOwner(tabId, "tab.released", { reason: "blocked_address" });
+    releaseTab(tabId);
+    return;
+  }
+  if (change.url !== undefined) notifyOwner(tabId, "tab.updated", { url: change.url });
+  if (change.status === "complete") showIndicator(tabId);
+});
+
+// Site access, turned on in the popup, marks the pages agents control already.
+chrome.permissions.onAdded.addListener(() => {
+  for (const tabId of tabOwners.keys()) showIndicator(tabId);
+});
+
+// Taking site access back takes the marks off the pages agents control too.
+chrome.permissions.onRemoved.addListener(({ origins = [] }) => {
+  if (origins.length) for (const tabId of tabOwners.keys()) hideIndicator(tabId);
 });
 
 chrome.windows.onFocusChanged.addListener(async (windowId) => {
@@ -605,6 +777,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       releaseTab(tabId);
     }
     sendResponse({ released: true });
+  } else if (message.type === "stop-tab" && sender.frameId === 0 && tabOwners.has(sender.tab?.id)) {
+    // The user clicked the Stop button of indicator.js on a page an agent controls.
+    notifyOwner(sender.tab.id, "tab.released", { reason: "stopped_in_page" });
+    releaseTab(sender.tab.id);
   }
 });
 

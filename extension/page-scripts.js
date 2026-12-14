@@ -1,7 +1,14 @@
-// These functions run inside the page through Runtime.evaluate, in an isolated script world
-// that the page's own scripts cannot see. Each function must be self-contained because it is
-// sent as source text. Element references from the latest snapshot live in
-// globalThis.__agentComputerUseRefs inside that isolated world until the page navigates.
+// The functions agents read and use pages with. They run in the tab's top frame, in a script world
+// that the page's own scripts cannot see: the extension's own, through chrome.scripting, when the
+// user gave it site access in the popup, and otherwise one that src/browser.mjs makes through the
+// debugger. The whole file runs first, once per page through the extension and before every call
+// through the debugger, and then runOnSite, which runs one function of agentComputerUsePage by name.
+// So that it can run again in the same world, the file only declares functions and sets globals. A
+// top-level const or let would fail the second time.
+//
+// Element references from the latest snapshot live in globalThis.__agentComputerUseRefs inside that
+// world until the page navigates. The extension's world lasts while the debugger is off, so with
+// site access the references last too.
 
 // With find ({ role, name }, lower case, either may be left out), it walks the page as a snapshot does
 // and assigns the same references, but returns only the lines of the elements that match. Matches
@@ -9,7 +16,7 @@
 // page's controls, so a snapshot's references still work. With read ({ ref }), it returns the text
 // that the page, or one element of the latest snapshot, shows, one block per line, and leaves that
 // snapshot's references as they are.
-export function snapshotPage({ maxLength, find, read }) {
+function snapshotPage({ maxLength, find, read }) {
   const refs = read ? (globalThis.__agentComputerUseRefs ?? new Map()) : new Map();
   if (!read) globalThis.__agentComputerUseRefs = refs;
   const matches = []; // { line, element }, where element is one that still needs a reference
@@ -320,7 +327,7 @@ export function snapshotPage({ maxLength, find, read }) {
 // Where to point the mouse for an element: its middle, in coordinates of the top-level page. It is
 // scrolled to the middle of the view first, unless scroll is false, as for the end of a drag, which
 // must not move the page away from where the drag starts. It must then be in view already.
-export function locateElement({ ref, scroll = true }) {
+function locateElement({ ref, scroll = true }) {
   const element = globalThis.__agentComputerUseRefs?.get(ref);
   if (!element || !element.isConnected) {
     return { error: "Element " + ref + " is not on the page any more. Take a new snapshot." };
@@ -332,6 +339,10 @@ export function locateElement({ ref, scroll = true }) {
   }
   const localX = rect.left + rect.width / 2;
   const localY = rect.top + rect.height / 2;
+  const { left: x, top: y, topWindow } = boxInTopPage(element, { left: localX, top: localY, width: 0, height: 0 });
+  // The extension's marks on the page (see indicator.js) show the user where the agent points, and
+  // move their Stop button out of the way first, so the check below and the click find the page.
+  globalThis.agentComputerUseIndicator?.pointAt(x, y);
   const hit = element.ownerDocument.elementFromPoint(localX, localY);
   const reachable =
     !hit ||
@@ -344,29 +355,14 @@ export function locateElement({ ref, scroll = true }) {
     const text = (hit.innerText ?? "").replace(/\s+/g, " ").trim().slice(0, 80);
     return { error: "Element " + ref + " is covered by <" + covering + ">" + (text ? ' ("' + text + '")' : "") + ". Close or scroll past it first." };
   }
-  // Convert from the element's own frame to coordinates of the top-level page. A frame's page starts
-  // inside its border and padding, and a CSS transform can scale the frame.
-  let x = localX;
-  let y = localY;
-  let frameWindow = element.ownerDocument.defaultView;
-  while (frameWindow.frameElement) {
-    const frame = frameWindow.frameElement;
-    const box = frame.getBoundingClientRect();
-    const style = frame.ownerDocument.defaultView.getComputedStyle(frame);
-    const scaleX = frame.offsetWidth ? box.width / frame.offsetWidth : 1;
-    const scaleY = frame.offsetHeight ? box.height / frame.offsetHeight : 1;
-    x = box.left + (frame.clientLeft + parseFloat(style.paddingLeft) + x) * scaleX;
-    y = box.top + (frame.clientTop + parseFloat(style.paddingTop) + y) * scaleY;
-    frameWindow = frameWindow.parent;
-  }
-  if (!scroll && (x < 0 || y < 0 || x > frameWindow.innerWidth || y > frameWindow.innerHeight)) {
+  if (!scroll && (x < 0 || y < 0 || x > topWindow.innerWidth || y > topWindow.innerHeight)) {
     return { error: "Element " + ref + " is not in view together with where the drag starts. Drag a shorter distance, or scroll so that both are in view." };
   }
   return { x, y };
 }
 
 // Where an element is, in CSS pixels of the whole top-level page, after it is scrolled into view.
-export function elementBox({ ref }) {
+function elementBox({ ref }) {
   const element = globalThis.__agentComputerUseRefs?.get(ref);
   if (!element || !element.isConnected) {
     return { error: "Element " + ref + " is not on the page any more. Take a new snapshot." };
@@ -374,11 +370,14 @@ export function elementBox({ ref }) {
   element.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
   const rect = element.getBoundingClientRect();
   if (rect.width === 0 || rect.height === 0) return { error: "Element " + ref + " has no size on the page, so there is nothing to capture." };
-  // As in locateElement, through each frame's border, padding and scale.
-  let x = rect.left;
-  let y = rect.top;
-  let width = rect.width;
-  let height = rect.height;
+  const { left, top, width, height, topWindow } = boxInTopPage(element, rect);
+  return { x: left + topWindow.scrollX, y: top + topWindow.scrollY, width, height };
+}
+
+// Converts a box in an element's own frame to the viewport of the top-level page, and returns that
+// page's window too. A frame's page starts inside its border and padding, and a CSS transform can
+// scale the frame. It is not in agentComputerUsePage, since it is no tool's to call.
+function boxInTopPage(element, { left, top, width, height }) {
   let frameWindow = element.ownerDocument.defaultView;
   while (frameWindow.frameElement) {
     const frame = frameWindow.frameElement;
@@ -386,20 +385,20 @@ export function elementBox({ ref }) {
     const style = frame.ownerDocument.defaultView.getComputedStyle(frame);
     const scaleX = frame.offsetWidth ? box.width / frame.offsetWidth : 1;
     const scaleY = frame.offsetHeight ? box.height / frame.offsetHeight : 1;
-    x = box.left + (frame.clientLeft + parseFloat(style.paddingLeft) + x) * scaleX;
-    y = box.top + (frame.clientTop + parseFloat(style.paddingTop) + y) * scaleY;
+    left = box.left + (frame.clientLeft + parseFloat(style.paddingLeft) + left) * scaleX;
+    top = box.top + (frame.clientTop + parseFloat(style.paddingTop) + top) * scaleY;
     width *= scaleX;
     height *= scaleY;
     frameWindow = frameWindow.parent;
   }
-  return { x: x + frameWindow.scrollX, y: y + frameWindow.scrollY, width, height };
+  return { left, top, width, height, topWindow: frameWindow };
 }
 
 // Finds the file input that a reference stands for and keeps it for the upload that follows. Pages
 // often hide the input and show a label of their own, so the reference may also be that label, or an
 // element with the input inside it. Without either, it is the page's only file input.
 // The files then arrive in parts through receiveFilePart, and putChosenFiles puts them in the input.
-export function chooseFileInput({ ref, count }) {
+function chooseFileInput({ ref, count }) {
   const isFileInput = (element) => element?.tagName === "INPUT" && element.type === "file";
   const all = [...document.querySelectorAll('input[type="file"]')];
   let input = all.length === 1 ? all[0] : null;
@@ -420,7 +419,7 @@ export function chooseFileInput({ ref, count }) {
 }
 
 // One part of a file, as base64. The last part of each file makes it a File.
-export function receiveFilePart({ data, name, type, last }) {
+function receiveFilePart({ data, name, type, last }) {
   const upload = globalThis.__agentComputerUseUpload;
   if (!upload) return { error: "The upload was interrupted, by a navigation perhaps. Try upload_file again." };
   const bytes = atob(data);
@@ -435,7 +434,7 @@ export function receiveFilePart({ data, name, type, last }) {
 }
 
 // Puts the received files in the input, as choosing them in the file picker would, events included.
-export function putChosenFiles() {
+function putChosenFiles() {
   const input = globalThis.__agentComputerUseFileInput;
   const upload = globalThis.__agentComputerUseUpload;
   if (!input?.isConnected || !upload) return { error: "The file input is not on the page any more. Take a new snapshot." };
@@ -450,7 +449,7 @@ export function putChosenFiles() {
 
 // Scrolls an element to the middle of the view. Unlike locateElement it does not mind that something
 // covers it afterwards, or that it has no size, because scrolling there is all that was asked for.
-export function revealElement({ ref }) {
+function revealElement({ ref }) {
   const element = globalThis.__agentComputerUseRefs?.get(ref);
   if (!element || !element.isConnected) {
     return { error: "Element " + ref + " is not on the page any more. Take a new snapshot." };
@@ -459,7 +458,7 @@ export function revealElement({ ref }) {
   return { revealed: true };
 }
 
-export function focusElement({ ref, clear }) {
+function focusElement({ ref, clear }) {
   const element = globalThis.__agentComputerUseRefs?.get(ref);
   if (!element || !element.isConnected) {
     return { error: "Element " + ref + " is not on the page any more. Take a new snapshot." };
@@ -484,7 +483,7 @@ export function focusElement({ ref, clear }) {
   return { focused: true };
 }
 
-export function selectOptions({ ref, values }) {
+function selectOptions({ ref, values }) {
   const element = globalThis.__agentComputerUseRefs?.get(ref);
   if (!element || !element.isConnected) {
     return { error: "Element " + ref + " is not on the page any more. Take a new snapshot." };
@@ -504,30 +503,52 @@ export function selectOptions({ ref, values }) {
 }
 
 // Whether the page shows each text, checked here so the page's text does not travel to the agent.
-export function pageHasText({ text, textGone }) {
+function pageHasText({ text, textGone }) {
   const pageText = document.body?.innerText ?? "";
   return { hasText: Boolean(text) && pageText.includes(text), hasTextGone: Boolean(textGone) && pageText.includes(textGone) };
 }
 
-export function scrollPage({ pixels }) {
+function scrollPage({ pixels }) {
   window.scrollBy(0, pixels);
   return { scrollY: Math.round(window.scrollY), pageHeight: document.documentElement.scrollHeight, viewportHeight: window.innerHeight };
 }
 
-export function deviceScale() {
+function deviceScale() {
   return { ratio: window.devicePixelRatio || 1 };
 }
 
-export function describePage() {
+function describePage() {
   return { title: document.title, url: location.href };
 }
 
-// Browser runs every page function through this one, with the sites of AGENT_COMPUTER_USE_SITES, or
+function documentState() {
+  return { readyState: document.readyState, url: location.href };
+}
+
+// Browser calls every page function through this one, with the sites of AGENT_COMPUTER_USE_SITES, or
 // null for every site, and the same rule as siteAllowed in src/browser.mjs. The address is checked in
-// the document that would run the function, so a tab that went to another site after Browser last
-// checked is neither read nor acted on.
-export function runOnSite(pageFunction, args, sites) {
+// the document that would run the function, so a tab that went to another site before Browser heard
+// of it is neither read nor acted on.
+function runOnSite({ name, args, sites }) {
   const host = location.hostname.toLowerCase();
   const onSite = !sites || location.href === "about:blank" || sites.some((site) => host === site || host.endsWith("." + site));
-  return onSite ? pageFunction(args) : { offSite: location.href };
+  return onSite ? globalThis.agentComputerUsePage[name](args) : { offSite: location.href };
 }
+
+globalThis.agentComputerUsePage = {
+  runOnSite,
+  snapshotPage,
+  locateElement,
+  elementBox,
+  chooseFileInput,
+  receiveFilePart,
+  putChosenFiles,
+  revealElement,
+  focusElement,
+  selectOptions,
+  pageHasText,
+  scrollPage,
+  deviceScale,
+  describePage,
+  documentState,
+};

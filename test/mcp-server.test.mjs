@@ -31,8 +31,8 @@ test("wait_for takes time and timeout as agents used to other browser tools writ
   t.after(client.stop);
 
   assert.match((await client.callTool("wait_for", { tabId: 1 })).content[0].text, /Give text or textGone to wait for, or seconds \(or time\) to wait\./);
-  for (const args of [{ tabId: 1, time: 2 }, { tabId: 1, text: "Saved", timeout: 10_000 }]) {
-    // Past the checks, the call goes to Chrome, which this test does not have.
-    assert.match((await client.callTool("wait_for", args)).content[0].text, /not reachable/, JSON.stringify(args));
-  }
+  // A plain wait needs nothing from Chrome.
+  assert.equal((await client.callTool("wait_for", { tabId: 1, time: 2 })).content[0].text, "Waited 2 seconds.");
+  // Past the checks, waiting for text goes to Chrome, which this test does not have.
+  assert.match((await client.callTool("wait_for", { tabId: 1, text: "Saved", timeout: 10_000 })).content[0].text, /not reachable/);
 });

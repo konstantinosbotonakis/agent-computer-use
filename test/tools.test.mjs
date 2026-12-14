@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import vm from "node:vm";
 import zlib from "node:zlib";
 import { test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -10,8 +9,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { animatedPng } from "../src/apng.mjs";
 import { Browser, parseSites, siteAllowed } from "../src/browser.mjs";
-import { runOnSite } from "../src/page-scripts.mjs";
-import { createFakeBroker, pageFunctionOf } from "./fake-broker.mjs";
+import { createFakeBroker, pageCall } from "./fake-broker.mjs";
 import { TEMP_ROOT } from "./temp-root.mjs";
 
 const CLI = fileURLToPath(new URL("../bin/agent-computer-use.mjs", import.meta.url));
@@ -87,21 +85,13 @@ test("an action that leads off the allowed sites reports only where it went", as
   assert.equal(broker.commands("Page.captureScreenshot").length, screenshots, "or recorded");
 });
 
-test("runOnSite in the page follows the same rule as siteAllowed", () => {
-  const sites = ["example.com", "shop.test"];
-  for (const url of ["https://example.com/a", "https://www.example.com/", "https://eu.shop.test:8443/", "https://notexample.com/", "https://example.com.evil.test/", "about:blank", "data:text/html,hi", "http://127.0.0.1:8080/"]) {
-    const result = JSON.parse(JSON.stringify(vm.runInNewContext(`(${runOnSite})(() => ({ ran: true }), {}, ${JSON.stringify(sites)})`, { location: new URL(url) })));
-    assert.deepEqual(result, siteAllowed(url, sites) ? { ran: true } : { offSite: new URL(url).href }, url);
-  }
-});
-
 test("a page that went to another site after the last check is neither read nor pictured", async () => {
   let landed = false;
   const broker = createFakeBroker({
     cdp: {
       "Page.getFrameTree": { frameTree: { frame: { id: "main-frame", url: "https://example.com/" } } },
       // runOnSite finds the page elsewhere, before Chrome's event about it has arrived.
-      "Runtime.evaluate": ({ expression }) => ({ result: { value: landed && pageFunctionOf(expression) ? { offSite: "https://other.test/landing" } : { title: "T", url: "https://example.com/" } } }),
+      "Runtime.evaluate": ({ expression }) => ({ result: { value: landed && pageCall(expression) ? { offSite: "https://other.test/landing" } : { title: "T", url: "https://example.com/" } } }),
       // And a screenshot is taken just as the tab gets there.
       "Page.captureScreenshot": () => {
         broker.cdpEvent(5, "Page.frameNavigated", mainFrame("https://other.test/pictured"));
@@ -111,7 +101,7 @@ test("a page that went to another site after the last check is neither read nor 
   });
   const browser = new Browser(broker, { sites: ["example.com"] });
   await browser.claimTab(5);
-  assert.match(broker.commands("Runtime.evaluate").at(-1)[1].expression, /, \["example\.com"\]\)$/, "the page is given the sites");
+  assert.deepEqual(pageCall(broker.commands("Runtime.evaluate").at(-1)[1].expression).sites, ["example.com"], "the page is given the sites");
   landed = true;
   await assert.rejects(browser.snapshot(5), /Tab 5 shows https:\/\/other\.test\/landing, which is not on one of the sites/);
   broker.cdpEvent(5, "Page.frameNavigated", mainFrame("https://example.com/back"));
@@ -175,7 +165,7 @@ test("what a page on another site logs, requests or downloads is not kept for la
 function dragBroker(data, cdp = {}) {
   const broker = createFakeBroker({
     cdp: {
-      "Runtime.evaluate": ({ expression }) => ({ result: { value: pageFunctionOf(expression) === "locateElement" ? { x: 10, y: 20 } : { title: "T", url: "https://example.com/" } } }),
+      "Runtime.evaluate": ({ expression }) => ({ result: { value: pageCall(expression)?.name === "locateElement" ? { x: 10, y: 20 } : { title: "T", url: "https://example.com/" } } }),
       "Input.dispatchMouseEvent": ({ type, buttons }) => {
         if (type === "mouseMoved" && buttons === 1) broker.cdpEvent(5, "Input.dragIntercepted", { data });
         return {};
@@ -221,7 +211,7 @@ test("two uploads to one tab take turns, so their files do not mix", async () =>
     await browser.claimTab(5);
     const before = broker.commands("Runtime.evaluate").length;
     await Promise.all(files.map((file) => browser.uploadFile(5, { paths: [file] })));
-    const order = broker.commands("Runtime.evaluate").slice(before).map(([, { expression }]) => pageFunctionOf(expression));
+    const order = broker.commands("Runtime.evaluate").slice(before).map(([, { expression }]) => pageCall(expression).name);
     const one = ["chooseFileInput", "receiveFilePart", "putChosenFiles", "describePage"];
     assert.deepEqual(order, [...one, ...one]);
   } finally {

@@ -40,6 +40,6 @@ export function createFakeBroker({ ops = {}, cdp = {} } = {}) {
   };
 }
 
-// The name of the page-scripts.mjs function that a Runtime.evaluate expression from Browser runs
-// through runOnSite, or null for an expression of the agent's own.
-export const pageFunctionOf = (expression) => expression.match(/\)\(function (\w+)\(/)?.[1] ?? null;
+// What a Runtime.evaluate expression from Browser asks of extension/page-scripts.js, which it reaches
+// through runOnSite: { name, args, sites }, or null for an expression of the agent's own.
+export const pageCall = (expression) => JSON.parse(expression.match(/runOnSite\((\{.*\})\)$/)?.[1] ?? "null");

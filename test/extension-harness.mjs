@@ -4,24 +4,29 @@ import { fileURLToPath } from "node:url";
 
 
 const BACKGROUND = fileURLToPath(new URL("../extension/background.js", import.meta.url));
+const PAGE_SCRIPTS = fileURLToPath(new URL("../extension/page-scripts.js", import.meta.url));
 export const MANIFEST = JSON.parse(fs.readFileSync(fileURLToPath(new URL("../extension/manifest.json", import.meta.url)), "utf8"));
 
 // Runs extension/background.js against a small fake of the chrome.* API, and plays the native
 // host: send() delivers a request and resolves with the extension's answer.
 // emailGranted says whether the user turned on the account email in the popup.
-export function loadExtension({ windows = [], email = "me@example.com", emailGranted = true, identityFails = false, brands, userAgent = "Mozilla/5.0 Chrome/130", brave, holdAttach = false, hold = [], ownBuildId = "" } = {}) {
+// siteAccess says whether the user gave the extension site access there.
+export function loadExtension({ windows = [], email = "me@example.com", emailGranted = true, siteAccess = false, identityFails = false, brands, userAgent = "Mozilla/5.0 Chrome/130", brave, holdAttach = false, hold = [], ownBuildId = "" } = {}) {
   const calls = [];
   // Objects made inside the extension's context have another Object prototype, so copy them.
   const record = (...call) => calls.push(JSON.parse(JSON.stringify(call)));
   const listeners = {};
   const hostMessages = [];
-  const state = { windows: [...windows], tabs: [], groups: [], nextId: 100, cdpResults: {}, storage: {} };
+  // injected lists the files chrome.scripting ran in pages, pageResults is what each page function
+  // answers once page-scripts.js is in, and framesRemoved what removeFramesOfOtherExtensions answers
+  // in each frame. attachErrors are thrown by the next debugger.attach calls, one each.
+  const state = { windows: [...windows], tabs: [], groups: [], nextId: 100, cdpResults: {}, storage: {}, siteAccess, injected: [], pageResults: {}, framesRemoved: [], attachErrors: [] };
   const attachGates = [];
-  // Timers of 30 seconds or more (the idle detach, the ping every minute) never fire by themselves,
+  // Timers of 15 seconds or more (the idle detaches, the ping every minute) never fire by themselves,
   // and so cannot keep the test process running. fireTimers(delay) runs the ones with that delay.
   const longTimers = [];
   const fakeSetTimeout = (callback, delay, ...args) => {
-    if (delay < 30_000) return setTimeout(callback, delay, ...args).unref();
+    if (delay < 15_000) return setTimeout(callback, delay, ...args).unref();
     const timer = { callback: () => callback(...args), delay };
     longTimers.push(timer);
     return timer;
@@ -31,8 +36,10 @@ export function loadExtension({ windows = [], email = "me@example.com", emailGra
     if (at >= 0) longTimers.splice(at, 1);
     else clearTimeout(timer);
   };
-  // The extension reads build-id.txt from its own folder, and says so when there is none.
+  // The extension reads build-id.txt and page-scripts.js from its own folder, and says so when there
+  // is no build id.
   const fakeFetch = async (url) => {
+    if (url.endsWith("/page-scripts.js")) return { ok: true, text: async () => fs.readFileSync(PAGE_SCRIPTS, "utf8") };
     const found = url.endsWith("/build-id.txt") && ownBuildId;
     return { ok: Boolean(found), text: async () => `${ownBuildId}\n` };
   };
@@ -81,7 +88,23 @@ export function loadExtension({ windows = [], email = "me@example.com", emailGra
       },
     },
     permissions: {
-      contains: async () => emailGranted,
+      contains: async (wanted) => (wanted.origins ? state.siteAccess : emailGranted),
+      onAdded: event("permissions.added"),
+      onRemoved: event("permissions.removed"),
+    },
+    scripting: {
+      executeScript: async ({ target, files, func, args }) => {
+        record("scripting.executeScript", { target, files, func: func?.name, args });
+        await wait("scripts");
+        if (state.scriptError) throw new Error(state.scriptError);
+        if (files) {
+          state.injected.push(...files);
+          return [{ frameId: 0 }];
+        }
+        if (func.name === "removeFramesOfOtherExtensions") return state.framesRemoved.map((result, frameId) => ({ frameId, result }));
+        if (func.name !== "callPageFunction") return [{ frameId: 0 }];
+        return [{ frameId: 0, result: state.injected.includes("page-scripts.js") ? (state.pageResults[args[0]] ?? null) : { missing: true } }];
+      },
     },
     debugger: {
       onEvent: event("debugger.event"),
@@ -90,6 +113,8 @@ export function loadExtension({ windows = [], email = "me@example.com", emailGra
       attach: async (target, version) => {
         record("debugger.attach", target, version);
         if (holdAttach) await new Promise((resolve) => attachGates.push(resolve));
+        const error = state.attachErrors.shift();
+        if (error) throw new Error(error);
       },
       detach: async (target) => {
         record("debugger.detach", target);
@@ -124,6 +149,10 @@ export function loadExtension({ windows = [], email = "me@example.com", emailGra
     },
     tabs: {
       onRemoved: event("tabs.removed"),
+      onUpdated: event("tabs.updated"),
+      sendMessage: async (tabId, message, options) => {
+        record("tabs.sendMessage", tabId, message, options);
+      },
       get: async (id) => {
         await wait("get");
         const found = state.tabs.find((tab) => tab.id === id);
@@ -200,6 +229,9 @@ export function loadExtension({ windows = [], email = "me@example.com", emailGra
       detach: (tabId, reason) => listeners["debugger.detach"]({ tabId }, reason),
       event: (tabId, method, params) => listeners["debugger.event"]({ tabId }, method, params),
       tabRemoved: (tabId) => listeners["tabs.removed"](tabId),
+      tabUpdated: (tabId, change) => listeners["tabs.updated"](tabId, change),
+      permissionsAdded: () => listeners["permissions.added"]({ origins: ["http://*/*", "https://*/*"] }),
+      permissionsRemoved: (removed) => listeners["permissions.removed"](removed),
     },
     // What the popup would show.
     popupStatus: () => new Promise((resolve) => listeners.popup({ type: "status" }, {}, (status) => resolve(JSON.parse(JSON.stringify(status))))),
