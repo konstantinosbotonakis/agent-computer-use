@@ -644,7 +644,7 @@ const cdpEvents = (extension) => extension.hostMessages.filter((message) => mess
 test("events Browser does not use are dropped before they reach the host", async () => {
   const extension = loadExtension({ windows: [normalWindow(1)] });
   const tabId = await attachedTab(extension);
-  for (const method of ["Network.dataReceived", "Network.loadingFinished", "Network.requestWillBeSentExtraInfo", "Network.responseReceivedExtraInfo", "Page.lifecycleEvent", "Page.frameResized", "Page.frameAttached", "Runtime.executionContextCreated", "Runtime.executionContextDestroyed", "Page.domContentEventFired", "Log.somethingNew"]) {
+  for (const method of ["Network.dataReceived", "Network.loadingFinished", "Network.requestWillBeSentExtraInfo", "Network.responseReceivedExtraInfo", "Page.lifecycleEvent", "Page.frameResized", "Page.frameAttached", "Runtime.executionContextDestroyed", "Page.domContentEventFired", "Log.somethingNew"]) {
     extension.fire.event(tabId, method, { big: "x".repeat(1000) });
   }
   assert.deepEqual(cdpEvents(extension), []);
@@ -680,6 +680,7 @@ test("events Browser uses are cut down to the fields it reads", async () => {
   extension.fire.event(tabId, "Page.javascriptDialogClosed", { result: true, userInput: "" });
   extension.fire.event(tabId, "Runtime.exceptionThrown", { timestamp: 1, exceptionDetails: { exceptionId: 1, text: "Uncaught", lineNumber: 4, columnNumber: 2, url: "https://example.com/app.js", scriptId: "1", stackTrace: { callFrames: [] }, exception: { type: "object", description: "Error: bad\n  at x", objectId: "e" } } });
   extension.fire.event(tabId, "Runtime.executionContextsCleared", {});
+  extension.fire.event(tabId, "Runtime.executionContextCreated", { context: { id: 4, origin: "https://example.com", name: "", uniqueId: "u", auxData: { isDefault: true, type: "default", frameId: "F" } } });
   const dragData = { items: [{ mimeType: "text/plain", data: "card 1" }], dragOperationsMask: 1 };
   extension.fire.event(tabId, "Input.dragIntercepted", { data: dragData });
   extension.fire.event(tabId, "Page.downloadWillBegin", { frameId: "F", guid: "g1", url: "https://example.com/report.pdf", suggestedFilename: "report.pdf" });
@@ -707,6 +708,7 @@ test("events Browser uses are cut down to the fields it reads", async () => {
   assert.deepEqual(byMethod["Page.javascriptDialogClosed"], {});
   assert.deepEqual(byMethod["Runtime.exceptionThrown"], { exceptionDetails: { text: "Uncaught", lineNumber: 4, url: "https://example.com/app.js", exception: { description: "Error: bad\n  at x" } } });
   assert.deepEqual(byMethod["Runtime.executionContextsCleared"], {});
+  assert.deepEqual(byMethod["Runtime.executionContextCreated"], { context: { id: 4, auxData: { frameId: "F", isDefault: true } } });
   assert.ok(JSON.stringify(cdpEvents(extension)).length < 3000, "the 100 KB of post data and the headers did not travel");
 });
 

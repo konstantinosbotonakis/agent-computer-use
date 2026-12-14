@@ -50,6 +50,7 @@ test("with sites set, tools refuse other sites, and navigate leads a tab back", 
   assert.equal(broker.operations("tabs.open").length, 0, "no tab was opened");
 
   await browser.claimTab(5);
+  broker.cdpEvent(5, "Runtime.executionContextCreated", { context: { id: 6, auxData: { frameId: "main-frame", isDefault: true } } });
   assert.match(await browser.evaluate(5, { expression: "1" }), /Title/, "an allowed page works");
   await assert.rejects(browser.navigate(5, { action: "back" }), /https:\/\/other\.test\/before is not on one of the sites/, "history leads only to allowed sites");
   assert.equal(broker.commands("Page.navigateToHistoryEntry").length, 0);
@@ -115,6 +116,39 @@ test("a page that went to another site after the last check is neither read nor 
   broker.cdpEvent(5, "Page.frameNavigated", mainFrame("https://example.com/back"));
   landed = false;
   await assert.rejects(browser.screenshot(5, {}), /Tab 5 shows https:\/\/other\.test\/pictured/);
+});
+
+test("with sites set, evaluate runs only in the script context of the page that was checked", async () => {
+  let attaches = 0;
+  const broker = createFakeBroker({
+    ops: { "tabs.attach": () => ({ fresh: attaches++ === 0 }) },
+    cdp: {
+      "Page.getFrameTree": { frameTree: { frame: { id: "main-frame", url: "https://example.com/" } } },
+      "Runtime.evaluate": ({ contextId }) => {
+        // Context 7 is gone: the page navigated before Chrome's event about it arrived.
+        if (contextId === 7) throw new Error("Cannot find context with specified id");
+        return { result: { type: "number", value: 2 } };
+      },
+    },
+  });
+  const context = (id, frameId, isDefault) => broker.cdpEvent(5, "Runtime.executionContextCreated", { context: { id, auxData: { frameId, isDefault } } });
+  const browser = new Browser(broker, { sites: ["example.com"] });
+  await browser.claimTab(5);
+  await assert.rejects(browser.evaluate(5, { expression: "1 + 1" }), /Tab 5 has not said yet which script context is its page's/);
+  context(6, "main-frame", true);
+  context(8, "main-frame", false);
+  context(9, "child-frame", true);
+  assert.equal(await browser.evaluate(5, { expression: "1 + 1" }), "2");
+  assert.equal(broker.commands("Runtime.evaluate").at(-1)[1].contextId, 6, "the page's own context, not an isolated world's or a frame's");
+  context(7, "main-frame", true);
+  await assert.rejects(browser.evaluate(5, { expression: "1 + 1" }), /Tab 5 went to another page as the expression was sent, so it did not run\./);
+
+  broker.cdpEvent(5, "Page.frameNavigated", mainFrame("https://example.com/next"));
+  await assert.rejects(browser.evaluate(5, { expression: "1 + 1" }), /has not said yet/, "the old page's context does not count for the new page");
+
+  const anywhere = createFakeBroker();
+  await new Browser(anywhere).evaluate(5, { expression: "1 + 1" });
+  assert.equal(anywhere.commands("Runtime.evaluate").at(-1)[1].contextId, undefined, "without sites, the page's current context");
 });
 
 test("what a page on another site logs, requests or downloads is not kept for later", async () => {

@@ -44,6 +44,15 @@ test("find lists the elements with a role and a name, and its references work wi
   assert.equal(await browser.find(tab, { role: "checkbox" }), "Nothing on the page has role checkbox. Take a snapshot to see what there is.");
 });
 
+test("with sites set, evaluate works in each allowed page, across a change of site", { skip }, async () => {
+  const kept = new Browser(chrome.broker, { sites: ["127.0.0.1", "localhost"] });
+  await kept.claimTab(tab);
+  for (const origin of [chrome.origin, chrome.origin.replace("127.0.0.1", "localhost"), chrome.origin]) {
+    await kept.navigate(tab, { url: origin + chrome.page("/kept", "<title>Kept</title>").slice(chrome.origin.length) });
+    assert.equal(await kept.evaluate(tab, { expression: "location.host" }), JSON.stringify(new URL(origin).host));
+  }
+});
+
 test("find shows the first 50 matches and says how many there are", { skip }, async () => {
   await open(Array.from({ length: 70 }, (_, index) => `<a href="#${index}">Item ${index}</a>`).join(" "));
   const lines = (await browser.find(tab, { role: "link", name: "item" })).split("\n");

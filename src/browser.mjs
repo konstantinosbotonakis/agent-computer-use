@@ -201,6 +201,7 @@ function chromeError(error, tabId) {
 class TabState {
   url = undefined; // the main frame's address, once known
   worldContextId = null;
+  pageContext = null; // { id, url } of the main frame's own script context, where evaluate runs
   mainFrameId = null;
   loading = false;
   dialog = null;
@@ -339,12 +340,20 @@ export class Browser {
           state.url = params.frame.url;
           state.mainFrameId = params.frame.id;
           state.worldContextId = null;
+          // The new page's script context is reported after this, or was just before it, with the old
+          // address. Either way the page has none known until the next one is reported.
+          state.pageContext = null;
           // Pages restored from the back/forward cache do not fire a load event.
           this.#navigationEvent(state, { navigated: params.frame.loaderId, restored: params.type === "BackForwardCacheRestore" });
         }
         break;
       case "Runtime.executionContextsCleared":
         state.worldContextId = null;
+        state.pageContext = null;
+        break;
+      case "Runtime.executionContextCreated":
+        // Isolated worlds and frames have contexts of their own.
+        if (params.context.auxData?.isDefault && params.context.auxData.frameId === state.mainFrameId) state.pageContext = { id: params.context.id, url: state.url };
         break;
       case "Page.loadEventFired":
         this.#navigationEvent(state, { loaded: true });
@@ -392,6 +401,7 @@ export class Browser {
       // the snapshot's references is gone. Runtime.enable and Log.enable replay what the page
       // logged earlier, so start the list again and let them fill it.
       state.worldContextId = null;
+      state.pageContext = null;
       state.dialog = null;
       state.loading = false;
       state.consoleMessages = [];
@@ -966,13 +976,20 @@ export class Browser {
   }
 
   async evaluate(tabId, { expression }) {
-    await this.#ready(tabId);
+    const state = await this.#ready(tabId);
+    // With AGENT_COMPUTER_USE_SITES, the expression runs in the script context of the page that was
+    // checked. A tab that has gone to another page since has a new context, and Chrome refuses the old.
+    const contextId = this.#sites ? this.#checkedPageContext(tabId, state) : undefined;
     const response = await this.cdp(tabId, "Runtime.evaluate", {
       expression,
+      contextId,
       returnByValue: true,
       awaitPromise: true,
       userGesture: true,
       timeout: 10_000,
+    }).catch((error) => {
+      if (contextId && /Cannot find context/i.test(error.message)) throw new Error(`Tab ${tabId} went to another page as the expression was sent, so it did not run. Try again.`);
+      throw error;
     });
     if (response.exceptionDetails) {
       throw new Error(response.exceptionDetails.exception?.description ?? response.exceptionDetails.text);
@@ -981,6 +998,14 @@ export class Browser {
     if (result.type === "undefined") return "undefined";
     const text = result.value !== undefined ? JSON.stringify(result.value, null, 2) : (result.description ?? result.type);
     return text.length > RESULT_LIMIT ? `${text.slice(0, RESULT_LIMIT)}\n[The result was ${text.length} characters, and is cut at ${RESULT_LIMIT}. Return less, for example a slice, a count or only the fields you need.]` : text;
+  }
+
+  #checkedPageContext(tabId, state) {
+    if (!state.pageContext) {
+      throw new Error(`Tab ${tabId} has not said yet which script context is its page's, so evaluate cannot be kept to the sites in AGENT_COMPUTER_USE_SITES. Try again in a moment. If this goes on, the extension is older than this MCP server: run the install command again.`);
+    }
+    this.#requireSite(tabId, { url: state.pageContext.url });
+    return state.pageContext.id;
   }
 
   async consoleMessages(tabId, { clear = false }) {
