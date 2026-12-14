@@ -521,3 +521,13 @@ export function deviceScale() {
 export function describePage() {
   return { title: document.title, url: location.href };
 }
+
+// Browser runs every page function through this one, with the sites of AGENT_COMPUTER_USE_SITES, or
+// null for every site, and the same rule as siteAllowed in src/browser.mjs. The address is checked in
+// the document that would run the function, so a tab that went to another site after Browser last
+// checked is neither read nor acted on.
+export function runOnSite(pageFunction, args, sites) {
+  const host = location.hostname.toLowerCase();
+  const onSite = !sites || location.protocol === "data:" || location.href === "about:blank" || sites.some((site) => host === site || host.endsWith("." + site));
+  return onSite ? pageFunction(args) : { offSite: location.href };
+}

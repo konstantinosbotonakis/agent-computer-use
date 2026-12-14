@@ -16,6 +16,7 @@ import {
   putChosenFiles,
   receiveFilePart,
   revealElement,
+  runOnSite,
   scrollPage,
   selectOptions,
   snapshotPage,
@@ -169,6 +170,13 @@ function formatRemoteValue(remote) {
   return remote.description ?? remote.type;
 }
 
+// Thrown for a tab on a site outside AGENT_COMPUTER_USE_SITES.
+class OffSiteError extends Error {}
+
+// What a page logs, requests or downloads. A page outside AGENT_COMPUTER_USE_SITES gets none of it
+// kept, so it cannot reach the agent once the tab is back on an allowed site.
+const RECORDED_EVENTS = new Set(["Runtime.consoleAPICalled", "Runtime.exceptionThrown", "Log.entryAdded", "Network.requestWillBeSent", "Page.downloadWillBegin"]);
+
 // chrome.debugger passes DevTools errors on as JSON, such as {"code":-32000,"message":"..."}, and
 // Chrome refuses the debugger on a page that shows another extension's frame. Both are put in
 // words an agent can act on.
@@ -266,6 +274,7 @@ export class Browser {
   }
 
   #handleDevToolsEvent(state, method, params) {
+    if (RECORDED_EVENTS.has(method) && !this.#onSite(state)) return;
     // Events from iframes carry their own frame id, and must not end a wait for the page.
     const isMainFrame = (frameId) => !state.mainFrameId || frameId === state.mainFrameId;
     switch (method) {
@@ -400,13 +409,24 @@ export class Browser {
       // Chrome forgets a viewport size when the debugger detaches.
       if (state.viewport) await this.#applyViewport(tabId, state);
     }
-    if (!anySite && !this.#onSite(state)) {
-      throw new Error(`Tab ${tabId} shows ${state.url.slice(0, 200)}, which is not on one of the sites in AGENT_COMPUTER_USE_SITES (${this.#sites.join(", ")}). Navigate back to one of them, or close the tab.`);
-    }
+    if (!anySite) this.#requireSite(tabId, state);
     if (state.dialog && !allowDialog) {
       throw new Error(`A JavaScript ${state.dialog.type} is open: "${state.dialog.message}". Answer it with handle_dialog first.`);
     }
     return state;
+  }
+
+  #requireSite(tabId, state) {
+    if (this.#onSite(state)) return;
+    throw new OffSiteError(`Tab ${tabId} shows ${state.url.slice(0, 200)}, which is not on one of the sites in AGENT_COMPUTER_USE_SITES (${this.#sites.join(", ")}). Navigate back to one of them, or close the tab.`);
+  }
+
+  // runOnSite answers { offSite } for a page on another site, where it did nothing.
+  #refuseOffSite(tabId, value) {
+    if (!value?.offSite) return;
+    const state = this.#state(tabId);
+    state.url = value.offSite;
+    this.#requireSite(tabId, state);
   }
 
   async #worldContext(tabId) {
@@ -422,9 +442,10 @@ export class Browser {
     return executionContextId;
   }
 
-  // Runs one of the page-scripts.mjs functions in the agent's isolated world.
+  // Runs one of the page-scripts.mjs functions in the agent's isolated world, through runOnSite,
+  // which does nothing in a page outside AGENT_COMPUTER_USE_SITES.
   async #runInPage(tabId, pageFunction, args = {}, timeoutMs) {
-    const expression = `(${pageFunction.toString()})(${JSON.stringify(args)})`;
+    const expression = `(${runOnSite.toString()})(${pageFunction.toString()}, ${JSON.stringify(args)}, ${JSON.stringify(this.#sites)})`;
     for (let attempt = 1; ; attempt++) {
       const contextId = await this.#worldContext(tabId);
       try {
@@ -438,11 +459,12 @@ export class Browser {
           throw new Error(response.exceptionDetails.exception?.description ?? response.exceptionDetails.text);
         }
         const value = response.result.value;
+        this.#refuseOffSite(tabId, value);
         if (value?.error) throw new Error(this.#withResetNote(tabId, value.error));
         return value;
       } catch (error) {
         // The isolated world disappears when the page navigates; create a new one once.
-        if (attempt === 1 && /context/i.test(error.message)) {
+        if (attempt === 1 && !(error instanceof OffSiteError) && /context/i.test(error.message)) {
           this.#state(tabId).worldContextId = null;
           continue;
         }
@@ -562,9 +584,9 @@ export class Browser {
   // the address it led to, so nothing of that page reaches the agent.
   async #summary(tabId, prefix) {
     const state = this.#state(tabId);
-    if (!this.#onSite(state)) {
-      return `${prefix}\nThe tab went to ${state.url.slice(0, 200)}, which is not on one of the sites in AGENT_COMPUTER_USE_SITES (${this.#sites.join(", ")}). Navigate back to one of them, or close the tab.`;
-    }
+    const offSiteNote = () =>
+      `${prefix}\nThe tab went to ${state.url.slice(0, 200)}, which is not on one of the sites in AGENT_COMPUTER_USE_SITES (${this.#sites.join(", ")}). Navigate back to one of them, or close the tab.`;
+    if (!this.#onSite(state)) return offSiteNote();
     await this.#recordFrame(tabId, state);
     const dialogNote = () => `${prefix}\nThe page opened a JavaScript ${state.dialog.type}: "${state.dialog.message}". Answer it with handle_dialog.`;
     if (state.dialog) return dialogNote();
@@ -572,6 +594,7 @@ export class Browser {
       const { title, url } = await this.#runInPage(tabId, describePage, {}, 5_000);
       return `${prefix}\nPage: ${title}\nURL: ${url}`;
     } catch (error) {
+      if (error instanceof OffSiteError) return offSiteNote();
       if (state.dialog) return dialogNote();
       throw error;
     }
@@ -787,6 +810,8 @@ export class Browser {
       options.clip = { x: 0, y: 0, width: cssContentSize.width, height: cssContentSize.height, scale };
     }
     const { data } = await this.cdp(tabId, "Page.captureScreenshot", options, 20_000);
+    // The tab may have gone to another site while the picture was taken.
+    this.#requireSite(tabId, this.#state(tabId));
     return { data, mimeType: `image/${format}` };
   }
 
@@ -930,6 +955,7 @@ export class Browser {
     }
     try {
       const png = Buffer.from((await this.cdp(tabId, "Page.captureScreenshot", { format: "png" }, 20_000)).data, "base64");
+      if (!this.#onSite(state)) throw new Error("another site");
       if (recording.frames.length && !pngHeader(png).equals(pngHeader(recording.frames[0].png))) throw new Error("another size");
       if (recording.bytes + png.length > MAX_RECORDING_BYTES) throw new Error("full");
       recording.frames.push({ png, at: Date.now() });
