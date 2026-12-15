@@ -210,8 +210,8 @@ test("with site access, an attach that another extension's frame blocks removes 
   extension.state.siteAccess = true;
   extension.state.attachErrors.push(BLOCKED);
   extension.state.framesRemoved = [1, 0];
-  assert.deepEqual((await extension.send("tabs.attach", { tabId, removeExtensionFrames: true })).result, { fresh: true });
-  assert.deepEqual(scriptsRun(extension), [{ target: { tabId, allFrames: true }, func: "removeFramesOfOtherExtensions", args: ["abcdefghijklmnopabcdefghijklmnop"] }]);
+  assert.deepEqual((await extension.send("tabs.attach", { tabId, removeExtensionFrames: true, sites: ["example.com"] })).result, { fresh: true });
+  assert.deepEqual(scriptsRun(extension), [{ target: { tabId, allFrames: true }, func: "removeFramesOfOtherExtensions", args: ["abcdefghijklmnopabcdefghijklmnop", ["example.com"]] }]);
   assert.equal(count(extension, "debugger.attach"), 2);
 
   const other = await openTab(extension);
@@ -226,6 +226,35 @@ test("with site access, an attach that another extension's frame blocks removes 
   without.state.attachErrors.push(BLOCKED);
   assert.match((await without.send("tabs.attach", { tabId: tab, removeExtensionFrames: true })).error, /different extension/, "no site access");
   assert.equal(scriptsRun(without).length, 0);
+});
+
+// chrome.scripting runs the function from its source, in the page, as this does.
+test("other extensions' frames are removed only from a page on one of the sites, by the same rule as siteAllowed, in the page itself", () => {
+  const { scope } = loadExtension({ windows: [window] });
+  const source = scope.removeFramesOfOtherExtensions.toString();
+  // A frame of the page at pageUrl, or with frameOrigin, inside it. It shows one frame of another extension.
+  const removedIn = (pageUrl, sites, frameOrigin) => {
+    const page = new URL(pageUrl);
+    const frame = { tagName: "IFRAME", src: "chrome-extension://ponmlkjihgfedcbaponmlkjihgfedcba/save.html", remove: () => (frame.removed = true) };
+    const context = {
+      URL,
+      location: frameOrigin ? { href: "about:srcdoc", origin: frameOrigin, ancestorOrigins: [page.origin] } : { href: page.href, origin: page.origin, ancestorOrigins: [] },
+      window: { top: frameOrigin ? {} : undefined },
+      document: { querySelectorAll: () => [frame] },
+      chrome: { dom: { openOrClosedShadowRoot: () => null } },
+    };
+    context.window.top ??= context.window;
+    vm.runInNewContext(`result = (${source})("abcdefghijklmnopabcdefghijklmnop", ${JSON.stringify(sites)})`, context);
+    assert.equal(Boolean(frame.removed), context.result === 1);
+    return context.result;
+  };
+  const sites = ["example.com", "shop.test"];
+  for (const url of ["https://example.com/a", "https://www.example.com/", "https://eu.shop.test:8443/", "https://notexample.com/", "https://example.com.evil.test/", "about:blank", "data:text/html,hi", "http://127.0.0.1:8080/"]) {
+    assert.equal(removedIn(url, sites), siteAllowed(url, sites) ? 1 : 0, url);
+  }
+  assert.equal(removedIn("https://other.test/", null), 1, "every site, without a list");
+  assert.equal(removedIn("https://www.example.com/", sites, "null"), 1, "a sandboxed frame inside an allowed page");
+  assert.equal(removedIn("https://other.test/", sites, "https://example.com"), 0, "an allowed frame inside a page on another site");
 });
 
 // A broker for an extension with site access. answer(name, args) is what each page function returns.
@@ -397,6 +426,17 @@ test("where the extension says a tab went counts for AGENT_COMPUTER_USE_SITES, b
   assert.equal(broker.operations("page.run").length, runs, "nothing ran in that page");
 });
 
+test("a tab known to be on another site gets no debugger, so none of its frames is removed", async () => {
+  const broker = siteAccessBroker(pageAnswers);
+  const browser = new Browser(broker, { sites: ["example.com"] });
+  await browser.claimTab(5);
+  broker.emit("tab.updated", { tabId: 5, url: "https://other.test/" });
+  const attaches = broker.operations("tabs.attach").length;
+  await assert.rejects(browser.click(5, { ref: "e1" }), /Tab 5 shows https:\/\/other\.test\/, which is not on one of the sites/);
+  await assert.rejects(browser.evaluate(5, { expression: "1" }), /Tab 5 shows https:\/\/other\.test\//);
+  assert.equal(broker.operations("tabs.attach").length, attaches);
+});
+
 test("a page found on another site, before Browser heard the tab went there, is neither read nor used", async () => {
   const offSite = { offSite: "https://other.test/landing" };
   const sites = ["example.com"];
@@ -432,6 +472,6 @@ test("the extension is asked to remove other extensions' frames that keep the de
   for (const removeExtensionFrames of [true, false]) {
     const broker = createFakeBroker();
     await new Browser(broker, removeExtensionFrames ? {} : { removeExtensionFrames }).evaluate(5, { expression: "1" });
-    assert.deepEqual(broker.operations("tabs.attach"), [{ tabId: 5, removeExtensionFrames }]);
+    assert.deepEqual(broker.operations("tabs.attach"), [{ tabId: 5, removeExtensionFrames, sites: null }]);
   }
 });

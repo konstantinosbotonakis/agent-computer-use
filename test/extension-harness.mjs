@@ -202,7 +202,9 @@ export function loadExtension({ windows = [], email = "me@example.com", emailGra
     },
   };
   const navigator = { userAgent, userAgentData: brands ? { brands: brands.map((brand) => ({ brand })) } : undefined, brave };
-  vm.runInNewContext(fs.readFileSync(BACKGROUND, "utf8"), { chrome, navigator, console, setTimeout: fakeSetTimeout, clearTimeout: fakeClearTimeout, fetch: fakeFetch, Date, URL, TextEncoder, crypto: globalThis.crypto }, { filename: BACKGROUND });
+  // The extension's global scope, which also holds the functions background.js declares.
+  const scope = { chrome, navigator, console, setTimeout: fakeSetTimeout, clearTimeout: fakeClearTimeout, fetch: fakeFetch, Date, URL, TextEncoder, crypto: globalThis.crypto };
+  vm.runInNewContext(fs.readFileSync(BACKGROUND, "utf8"), scope, { filename: BACKGROUND });
 
   let nextId = 1;
   return {
@@ -210,6 +212,7 @@ export function loadExtension({ windows = [], email = "me@example.com", emailGra
     calls,
     listeners,
     hostMessages,
+    scope,
     // Sends a request as an agent (agent 1 unless told otherwise) and resolves with the answer.
     send: (op, params = {}, agent = 1) =>
       new Promise((resolve) => {

@@ -386,6 +386,9 @@ export class Browser {
   async #ready(tabId, { allowDialog = false, anySite = false, readOnly = false } = {}) {
     if (this.#stopped.has(tabId)) throw new Error(this.#stopped.get(tabId));
     const state = this.#state(tabId);
+    // Checked before the attach too, so a page known to be on another site gets no debugger, and no
+    // frame removed, and after it, because a fresh attach learns where the tab is.
+    if (!anySite) this.#requireSite(tabId, state);
     if (!readOnly || state.viewport) await this.#attach(tabId, state);
     if (!anySite) this.#requireSite(tabId, state);
     if (state.dialog && !allowDialog) {
@@ -395,7 +398,7 @@ export class Browser {
   }
 
   async #attach(tabId, state) {
-    const { fresh } = await this.#broker.request("tabs.attach", { tabId, removeExtensionFrames: this.#removeExtensionFrames }).catch((error) => {
+    const { fresh } = await this.#broker.request("tabs.attach", { tabId, removeExtensionFrames: this.#removeExtensionFrames, sites: this.#sites }).catch((error) => {
       throw chromeError(error, tabId);
     });
     if (!fresh) return;

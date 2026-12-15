@@ -397,9 +397,10 @@ async function closeTab(agent, { tabId }) {
 //
 // It is also fresh the first time a new owner asks, because the domains the last owner enabled
 // belong to its state, not the new owner's, even if the debugger stayed attached in between.
-async function attachTab(agent, { tabId, removeExtensionFrames = false }) {
+// sites is the list of the agent's AGENT_COMPUTER_USE_SITES, or null for every site.
+async function attachTab(agent, { tabId, removeExtensionFrames = false, sites = null }) {
   requireOwnedTab(agent, tabId);
-  const attached = await ensureAttached(tabId, { removeFramesFor: removeExtensionFrames ? agent : undefined });
+  const attached = await ensureAttached(tabId, { removeFramesFor: removeExtensionFrames ? { agent, sites } : undefined });
   requireOwnedTab(agent, tabId);
   scheduleIdleDetach(tabId);
   const fresh = attached || freshFor.get(tabId) !== agent;
@@ -407,8 +408,8 @@ async function attachTab(agent, { tabId, removeExtensionFrames = false }) {
   return { fresh };
 }
 
-// removeFramesFor is the agent that may have other extensions' frames removed from the tab, while
-// it still controls the tab.
+// removeFramesFor is { agent, sites }: the agent that may have other extensions' frames removed from
+// the tab, while it still controls the tab, and the sites where it may.
 async function ensureAttached(tabId, { removeFramesFor } = {}) {
   if (detachTimers.has(tabId)) return false;
   if (!pendingAttaches.has(tabId)) {
@@ -449,17 +450,27 @@ async function attachDebugger(tabId, removeFramesFor) {
 
 // Returns how many frames were removed. The agent can have let go of the tab while the attach was
 // under way, and then the tab is the user's again.
-async function clearExtensionFrames(tabId, agent) {
+async function clearExtensionFrames(tabId, { agent, sites }) {
   if (!(await hasSiteAccess()) || tabOwners.get(tabId) !== agent) return 0;
   const results = await chrome.scripting
-    .executeScript({ target: { tabId, allFrames: true }, func: removeFramesOfOtherExtensions, args: [chrome.runtime.id] })
+    .executeScript({ target: { tabId, allFrames: true }, func: removeFramesOfOtherExtensions, args: [chrome.runtime.id, sites] })
     .catch(() => []);
   return results.reduce((removed, { result }) => removed + (result ?? 0), 0);
 }
 
 // Runs in each frame of the page, so it uses nothing else from this file. Some extensions keep their
 // frames in closed shadow roots, which only an extension's script can open.
-function removeFramesOfOtherExtensions(ownId) {
+//
+// A page on a site outside sites is left as it is, by the same rule as siteAllowed in
+// src/browser.mjs. Each frame checks the page it is in when the script runs, because the tab can have
+// gone to another site since the agent last heard where it was. A frame inside the page knows only
+// the page's origin, which is the last of its ancestor origins.
+function removeFramesOfOtherExtensions(ownId, sites) {
+  const origins = [location.origin, ...Array.from(location.ancestorOrigins)];
+  const pageOrigin = origins[origins.length - 1];
+  const host = pageOrigin === "null" ? "" : new URL(pageOrigin).hostname;
+  const blankPage = window === window.top && location.href === "about:blank";
+  if (sites && !blankPage && !sites.some((site) => host === site || host.endsWith("." + site))) return 0;
   let removed = 0;
   const visit = (root) => {
     for (const element of root.querySelectorAll("*")) {
