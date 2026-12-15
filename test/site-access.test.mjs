@@ -162,8 +162,9 @@ test("marks that go in while the agent lets go of the tab come off again", async
   const extension = loadExtension({ windows: [window], siteAccess: true, hold: ["scripts"] });
   const tabId = await openTab(extension);
   const hides = () => extension.calls.filter(([name]) => name === "tabs.sendMessage").length;
+  const marksSent = () => scriptsRun(extension).filter((options) => options.files?.includes("indicator.js")).length;
   await settle();
-  assert.equal(scriptsRun(extension).length, 1, "the marks are on their way in");
+  assert.equal(marksSent(), 1, "the marks are on their way in");
   await new Promise((resolve) => extension.listeners.popup({ type: "release-all" }, {}, resolve));
   assert.equal(hides(), 1);
   extension.release("scripts");
@@ -172,7 +173,7 @@ test("marks that go in while the agent lets go of the tab come off again", async
 
   extension.fire.tabUpdated(tabId, { status: "complete" });
   await settle();
-  assert.equal(scriptsRun(extension).length, 1, "a tab nobody controls gets no marks");
+  assert.equal(marksSent(), 1, "a tab nobody controls gets no marks");
 });
 
 test("marks that go in while the user takes site access back come off again", async () => {
@@ -257,6 +258,59 @@ test("other extensions' frames are removed only from a page on one of the sites,
   assert.equal(removedIn("https://other.test/", sites, "https://example.com"), 0, "an allowed frame inside a page on another site");
 });
 
+test("with site access, an agent's page reports its dialogs, and the agent hears of those that open in the tab its window shows while the debugger is off", async () => {
+  const extension = loadExtension({ windows: [window], siteAccess: true });
+  const tabId = await openTab(extension);
+  await settle();
+  assert.deepEqual(scriptsRun(extension).slice(1), [
+    { target: { tabId, frameIds: [0] }, func: "relayDialogs" },
+    { target: { tabId, frameIds: [0] }, func: "reportDialogs", world: "MAIN" },
+  ]);
+  const report = (message, sender = { tab: { id: tabId, active: true }, frameId: 0 }) => extension.listeners.popup({ type: "page-dialog", ...message }, sender, () => {});
+  report({ open: true, kind: "confirm", text: "Stay signed in?" });
+  report({ open: true, kind: "alert", text: "From a frame" }, { tab: { id: tabId, active: true }, frameId: 3 });
+  report({ open: true, kind: "alert", text: "Not an agent's" }, { tab: { id: 999, active: true }, frameId: 0 });
+  report({ open: true, kind: "alert", text: "Dismissed at once in the background" }, { tab: { id: tabId, active: false }, frameId: 0 });
+  report({ open: false, kind: "confirm", text: "Stay signed in?" });
+  await extension.send("tabs.attach", { tabId });
+  report({ open: true, kind: "alert", text: "The debugger reports this one" });
+  report({ open: false, kind: "alert", text: "The debugger reports this one" });
+  assert.deepEqual(
+    events(extension).filter(([event]) => event === "tab.dialog"),
+    [
+      ["tab.dialog", { open: true, type: "confirm", message: "Stay signed in?", tabId }],
+      ["tab.dialog", { open: false, type: "confirm", message: "Stay signed in?", tabId }],
+      ["tab.dialog", { open: false, type: "alert", message: "The debugger reports this one", tabId }],
+    ],
+  );
+});
+
+// chrome.scripting runs both functions from their source, as this does.
+test("the page's alert, confirm and prompt report a dialog before it opens and once it is over, and answer as before", () => {
+  const { scope } = loadExtension({ windows: [window] });
+  const seen = [];
+  const page = {
+    CustomEvent: class {
+      constructor(type, { detail }) {
+        Object.assign(this, { type, detail });
+      }
+    },
+    document: { dispatchEvent: (event) => seen.push([event.type, JSON.parse(event.detail)]) },
+    confirm: (text) => seen.push(["shown", text]) && true,
+  };
+  page.window = page;
+  vm.runInNewContext(`(${scope.reportDialogs})(); (${scope.reportDialogs})(); result = confirm("Stay signed in?")`, page);
+  assert.equal(page.result, true);
+  const reported = (open) => ["agent-computer-use-dialog", { open, kind: "confirm", text: "Stay signed in?" }];
+  assert.deepEqual(seen, [reported(true), ["shown", "Stay signed in?"], reported(false)], "once, though the page got the function twice");
+
+  const sent = [];
+  const world = { document: { addEventListener: (type, listener) => (world.listener = listener) }, chrome: { runtime: { sendMessage: async (message) => sent.push(message) } } };
+  vm.runInNewContext(`(${scope.relayDialogs})()`, world);
+  world.listener({ detail: JSON.stringify({ open: true, kind: "alert", text: "Hi", type: "stop-tab" }) });
+  assert.deepEqual(JSON.parse(JSON.stringify(sent)), [{ open: true, kind: "alert", text: "Hi", type: "page-dialog" }], "the page cannot send another kind of message");
+});
+
 // A broker for an extension with site access. answer(name, args) is what each page function returns.
 function siteAccessBroker(answer = () => ({}), { url = "https://example.com/", ...ops } = {}) {
   return createFakeBroker({ ops: { "page.run": ({ args: call }) => ({ ran: true, value: answer(call.name, call.args), url }), ...ops } });
@@ -307,6 +361,33 @@ test("a dialog that a page script makes the page open is reported at once, and c
   open = false;
   assert.equal(await browser.handleDialog(5, { accept: true }), 'Accepted the JavaScript alert "Saved FR".');
   assert.match(await browser.selectOption(5, { ref: "e2", values: ["UK"] }), /Selected "UK"/);
+});
+
+test("a dialog that the page opened while the debugger was off is reported at once, and the debugger stays off until the user answers it", async () => {
+  let open = false;
+  const broker = siteAccessBroker(pageAnswers, {
+    // A page script waits behind the dialog.
+    "page.run": ({ args: call }) => (open ? new Promise(() => {}) : { ran: true, value: pageAnswers(call.name, call.args), url: "https://example.com/" }),
+  });
+  const browser = new Browser(broker);
+  await browser.claimTab(5);
+  const note = /^Error: The page opened a JavaScript confirm: "Stay signed in\?"\. It opened while the debugger was off, so only the user can answer it\. Ask them to answer it in the tab\.$/;
+  open = true;
+  const reading = browser.snapshot(5);
+  await settle();
+  broker.emit("tab.dialog", { tabId: 5, open: true, type: "confirm", message: "Stay signed in?" });
+  await assert.rejects(reading, note, "a page script under way hears of it");
+  const attaches = broker.operations("tabs.attach").length;
+  await assert.rejects(browser.click(5, { ref: "e1" }), note);
+  await assert.rejects(browser.handleDialog(5, { accept: true }), note);
+  assert.equal(broker.operations("tabs.attach").length, attaches, "the debugger stays off");
+
+  open = false;
+  broker.emit("tab.dialog", { tabId: 5, open: false, type: "confirm", message: "Stay signed in?" });
+  assert.equal(await browser.snapshot(5), "Page: Title");
+  broker.cdpEvent(5, "Page.javascriptDialogOpening", { type: "alert", message: "Saved" });
+  broker.emit("tab.dialog", { tabId: 5, open: false, type: "alert", message: "An earlier one" });
+  await assert.rejects(browser.snapshot(5), /The page opened a JavaScript alert: "Saved"\. Answer it with handle_dialog\./, "the debugger's events track its own dialogs");
 });
 
 test("tab_open waits through the blank page a new tab starts on, without the debugger", async () => {

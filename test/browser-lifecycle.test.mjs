@@ -57,7 +57,7 @@ test("a fresh attach forgets a dialog and the loading state from before", async 
   const { broker, browser, control } = pageBroker();
   await browser.claimTab(5);
   broker.cdpEvent(5, "Page.javascriptDialogOpening", dialogOpening);
-  await assert.rejects(browser.evaluate(5, { expression: "1" }), /A JavaScript alert is open/);
+  await assert.rejects(browser.evaluate(5, { expression: "1" }), /The page opened a JavaScript alert/);
 
   control.attachFresh = true;
   assert.match(await browser.evaluate(5, { expression: "1" }), /Title/, "the dialog is not remembered after the debugger attached again");
@@ -93,7 +93,7 @@ test("handle_dialog stops remembering a dialog that is already gone, but keeps i
 
   broker.cdpEvent(5, "Page.javascriptDialogOpening", dialogOpening);
   await assert.rejects(browser.handleDialog(5, { accept: true }), /Timed out/);
-  await assert.rejects(browser.evaluate(5, { expression: "1" }), /A JavaScript alert is open/, "the dialog may still be open");
+  await assert.rejects(browser.evaluate(5, { expression: "1" }), /The page opened a JavaScript alert/, "the dialog may still be open");
 });
 
 test("an error about a lost reference says when the connection to the tab was reset", async () => {

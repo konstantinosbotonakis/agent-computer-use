@@ -93,8 +93,8 @@ export function loadExtension({ windows = [], email = "me@example.com", emailGra
       onRemoved: event("permissions.removed"),
     },
     scripting: {
-      executeScript: async ({ target, files, func, args }) => {
-        record("scripting.executeScript", { target, files, func: func?.name, args });
+      executeScript: async ({ target, files, func, args, world }) => {
+        record("scripting.executeScript", { target, files, func: func?.name, args, world });
         await wait("scripts");
         if (state.scriptError) throw new Error(state.scriptError);
         if (files) {

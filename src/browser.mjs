@@ -91,6 +91,13 @@ export function siteAllowed(url, sites) {
   return sites.some((site) => host === site || host.endsWith("." + site));
 }
 
+// Tells the agent of a dialog the page opened, and how it can be answered. One that opened while the
+// debugger was off, Chrome tells no debugger about, and so only the user can answer it.
+function dialogNote({ type, message, userOnly }) {
+  const answer = userOnly ? "It opened while the debugger was off, so only the user can answer it. Ask them to answer it in the tab." : "Answer it with handle_dialog.";
+  return `The page opened a JavaScript ${type}: "${message}". ${answer}`;
+}
+
 function truncate(text, limit) {
   return text.length > limit ? `${text.slice(0, limit)}… [${text.length - limit} more characters]` : text;
 }
@@ -253,6 +260,15 @@ export class Browser {
       state.worldContextId = null;
     } else if (event === "tab.updated") {
       state.url = params.url;
+    } else if (event === "tab.dialog") {
+      // A dialog that the page opened while the debugger was off. A closing reported this way ends
+      // only such a dialog, since the debugger's own events track the others.
+      if (params.open) {
+        state.dialog = { type: params.type, message: params.message, defaultPrompt: "", userOnly: true };
+        for (const stopWaiting of state.dialogWaits) stopWaiting();
+      } else if (state.dialog?.userOnly) {
+        state.dialog = null;
+      }
     } else if (event === "cdp.event") {
       this.#handleDevToolsEvent(state, params.method, params.params);
     }
@@ -389,11 +405,12 @@ export class Browser {
     // Checked before the attach too, so a page known to be on another site gets no debugger, and no
     // frame removed, and after it, because a fresh attach learns where the tab is.
     if (!anySite) this.#requireSite(tabId, state);
+    // A dialog that opened while the debugger was off holds the page up, and the debugger could
+    // neither attach nor answer it.
+    if (state.dialog?.userOnly) throw new Error(dialogNote(state.dialog));
     if (!readOnly || state.viewport) await this.#attach(tabId, state);
     if (!anySite) this.#requireSite(tabId, state);
-    if (state.dialog && !allowDialog) {
-      throw new Error(`A JavaScript ${state.dialog.type} is open: "${state.dialog.message}". Answer it with handle_dialog first.`);
-    }
+    if (state.dialog && !allowDialog) throw new Error(dialogNote(state.dialog));
     return state;
   }
 
@@ -490,6 +507,8 @@ export class Browser {
     const dialog = new Promise((resolve) => {
       stopWaiting = () => resolve({ dialog: state.dialog });
       state.dialogWaits.add(stopWaiting);
+      // One reported already holds it up as well.
+      if (state.dialog) stopWaiting();
     });
     const run = (async () => {
       const reply = await this.#runWithoutDebugger(tabId, name, args, timeoutMs);
@@ -500,7 +519,7 @@ export class Browser {
       const outcome = await Promise.race([run, dialog]);
       if (outcome.dialog) {
         run.catch(() => {}); // it answers once the dialog is gone, and nobody waits for it then
-        throw new Error(`The page opened a JavaScript ${outcome.dialog.type}: "${outcome.dialog.message}". Answer it with handle_dialog.`);
+        throw new Error(dialogNote(outcome.dialog));
       }
       state.pageScriptsWithoutDebugger = outcome.ran;
       if (outcome.value?.error) throw new Error(this.#withResetNote(tabId, outcome.value.error, outcome.ran));
@@ -682,14 +701,13 @@ export class Browser {
       `${prefix}\nThe tab went to ${state.url.slice(0, 200)}, which is not on one of the sites in AGENT_COMPUTER_USE_SITES (${this.#sites.join(", ")}). Navigate back to one of them, or close the tab.`;
     if (!this.#onSite(state)) return offSiteNote();
     await this.#recordFrame(tabId, state);
-    const dialogNote = () => `${prefix}\nThe page opened a JavaScript ${state.dialog.type}: "${state.dialog.message}". Answer it with handle_dialog.`;
-    if (state.dialog) return dialogNote();
+    if (state.dialog) return `${prefix}\n${dialogNote(state.dialog)}`;
     try {
       const { title, url } = await this.#runInPage(tabId, "describePage", {}, 5_000);
       return `${prefix}\nPage: ${title}\nURL: ${url}`;
     } catch (error) {
       if (error instanceof OffSiteError) return offSiteNote();
-      if (state.dialog) return dialogNote();
+      if (state.dialog) return `${prefix}\n${dialogNote(state.dialog)}`;
       throw error;
     }
   }

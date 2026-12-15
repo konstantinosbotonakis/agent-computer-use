@@ -369,7 +369,7 @@ async function openTab(agent, { url, group, color, defaultColor }, isLive) {
   if (!isLive()) await discard("The agent disconnected while the tab was opening, so the tab was closed.");
   // A page that loads fast can be done before the tab was the agent's, so it gets the marks now. A
   // tab that is still loading gets them, again, once it has loaded.
-  showIndicator(tab.id);
+  preparePage(tab.id);
   return { tabId: tab.id };
 }
 
@@ -380,7 +380,7 @@ async function claimTab(agent, { tabId }, isLive) {
   const owner = tabOwners.get(tabId);
   if (owner !== undefined && owner !== agent) throw new Error(`Tab ${tabId} is controlled by another agent.`);
   tabOwners.set(tabId, agent);
-  showIndicator(tabId);
+  preparePage(tabId);
   return { tabId };
 }
 
@@ -575,13 +575,49 @@ function callPageFunction(name, args) {
   return Object.hasOwn(page, name) ? page[name](args) : { error: `page-scripts.js has no function ${name}.` };
 }
 
-// The marks of indicator.js, on a page an agent controls, when the extension has site access.
-async function showIndicator(tabId) {
+// On a page an agent controls, when the extension has site access: the marks of indicator.js, and
+// the reports of the page's dialogs.
+async function preparePage(tabId) {
   if (!(await hasSiteAccess()) || !tabOwners.has(tabId)) return;
-  await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, files: ["indicator.js"] }).catch(() => {});
+  const target = { tabId, frameIds: [0] };
+  await chrome.scripting.executeScript({ target, files: ["indicator.js"] }).catch(() => {});
+  await chrome.scripting.executeScript({ target, func: relayDialogs }).catch(() => {});
+  await chrome.scripting.executeScript({ target, world: "MAIN", func: reportDialogs }).catch(() => {});
   // The agent can let go of the tab, or the user take site access back, while the marks go in,
   // after they were asked to come off.
   if (!tabOwners.has(tabId) || !(await hasSiteAccess())) hideIndicator(tabId);
+}
+
+// Runs in the page's own script world, where its alert, confirm and prompt are. Chrome tells only a
+// debugger that is attached already about a dialog, and no debugger can answer one that opened
+// before it attached. So each dialog is reported, by an event that relayDialogs handles before the
+// dialog opens, and again once it is over. A page can get around this, or send such events itself,
+// and then only its own tab is the worse for it.
+function reportDialogs() {
+  const installed = Symbol.for("agentComputerUseDialogs");
+  if (window[installed]) return;
+  window[installed] = true;
+  for (const kind of ["alert", "confirm", "prompt"]) {
+    const original = window[kind];
+    window[kind] = function (...args) {
+      const report = (open) => document.dispatchEvent(new CustomEvent("agent-computer-use-dialog", { detail: JSON.stringify({ open, kind, text: String(args[0] ?? "") }) }));
+      report(true);
+      try {
+        return original.apply(this, args);
+      } finally {
+        report(false);
+      }
+    };
+  }
+}
+
+// Runs in the extension's world of the same page, and passes on what reportDialogs reports.
+function relayDialogs() {
+  if (globalThis.agentComputerUseDialogRelay) return;
+  globalThis.agentComputerUseDialogRelay = true;
+  document.addEventListener("agent-computer-use-dialog", (event) => {
+    chrome.runtime.sendMessage({ ...JSON.parse(event.detail), type: "page-dialog" }).catch(() => {});
+  });
 }
 
 // A message, since the user may just have taken site access back, and then no script can run there.
@@ -758,12 +794,12 @@ chrome.tabs.onUpdated.addListener((tabId, change) => {
     return;
   }
   if (change.url !== undefined) notifyOwner(tabId, "tab.updated", { url: change.url });
-  if (change.status === "complete") showIndicator(tabId);
+  if (change.status === "complete") preparePage(tabId);
 });
 
 // Site access, turned on in the popup, marks the pages agents control already.
 chrome.permissions.onAdded.addListener(() => {
-  for (const tabId of tabOwners.keys()) showIndicator(tabId);
+  for (const tabId of tabOwners.keys()) preparePage(tabId);
 });
 
 // Taking site access back takes the marks off the pages agents control too.
@@ -804,6 +840,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     // The user clicked the Stop button of indicator.js on a page an agent controls.
     notifyOwner(sender.tab.id, "tab.released", { reason: "stopped_in_page" });
     releaseTab(sender.tab.id);
+  } else if (message.type === "page-dialog" && sender.frameId === 0 && tabOwners.has(sender.tab?.id)) {
+    // A dialog that a page an agent controls opened or closed, from reportDialogs. While the debugger
+    // is attached, Chrome reports the opening itself, and handle_dialog can answer it. A tab that its
+    // window does not show has its dialogs dismissed by Chrome at once, so they hold nothing up.
+    if (message.open === true && (detachTimers.has(sender.tab.id) || !sender.tab.active)) return;
+    notifyOwner(sender.tab.id, "tab.dialog", { open: message.open === true, type: String(message.kind), message: String(message.text).slice(0, 2000) });
   }
 });
 
