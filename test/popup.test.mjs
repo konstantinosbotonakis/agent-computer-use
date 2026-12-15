@@ -34,13 +34,16 @@ function element(id) {
 // Runs extension/popup.js against stand-ins for the page's elements and for chrome.runtime,
 // chrome.tabs, chrome.windows and chrome.permissions. status is what the background worker would
 // say. emailGranted and sitesGranted say whether the email permissions and site access are held,
-// userAccepts is the user's answer when Chrome asks for either, and refuse makes Chrome throw that
-// message instead.
-function openPopup(status, { emailGranted = false, sitesGranted = false, userAccepts = true, refuse } = {}) {
+// userAccepts is the user's answer when Chrome asks for either, removable whether Chrome removes
+// them when asked, and refuse makes Chrome throw that message instead. tabs.get for tab 5 waits until
+// the test calls answerSlowTab().
+function openPopup(status, { emailGranted = false, sitesGranted = false, userAccepts = true, removable = true, refuse } = {}) {
   const sent = [];
   const switched = [];
   const copied = [];
   const refreshes = [];
+  let answerSlowTab;
+  const slowTab = new Promise((resolve) => (answerSlowTab = resolve));
   const permissions = { granted: { email: emailGranted, sites: sitesGranted }, calls: [] };
   const kind = (wanted) => (wanted.origins ? "sites" : "email");
   const elements = Object.fromEntries([...POPUP_HTML.matchAll(/\bid="([a-z-]+)"/g)].map((match) => [match[1], element(match[1])]));
@@ -56,8 +59,16 @@ function openPopup(status, { emailGranted = false, sitesGranted = false, userAcc
       },
     },
     tabs: {
-      get: async (tabId) => (tabId === 99 ? Promise.reject(new Error("gone")) : { id: tabId, windowId: 7, title: `Tab ${tabId}`, url: `https://site${tabId}.example.com/page` }),
-      update: async (tabId, change) => switched.push(["tab", tabId, JSON.parse(JSON.stringify(change))]),
+      get: async (tabId) => {
+        if (tabId === 99) throw new Error("gone");
+        if (tabId === 5) await slowTab;
+        return { id: tabId, windowId: 7, title: `Tab ${tabId}`, url: `https://site${tabId}.example.com/page` };
+      },
+      // The tab has moved to window 8 since the popup drew it.
+      update: async (tabId, change) => {
+        switched.push(["tab", tabId, JSON.parse(JSON.stringify(change))]);
+        return { id: tabId, windowId: 8 };
+      },
     },
     windows: { update: async (windowId, change) => switched.push(["window", windowId, JSON.parse(JSON.stringify(change))]) },
     permissions: {
@@ -70,8 +81,8 @@ function openPopup(status, { emailGranted = false, sitesGranted = false, userAcc
       },
       remove: async (wanted) => {
         permissions.calls.push(["remove", JSON.parse(JSON.stringify(wanted))]);
-        permissions.granted[kind(wanted)] = false;
-        return true;
+        if (removable) permissions.granted[kind(wanted)] = false;
+        return removable;
       },
     },
   };
@@ -94,6 +105,7 @@ function openPopup(status, { emailGranted = false, sitesGranted = false, userAcc
     fire: (id, type, event) => fireOn(elements[id], type, event),
     fireOn,
     handlerCount: (id, type) => elements[id].listeners[type]?.length ?? 0,
+    answerSlowTab: () => answerSlowTab(),
     refresh: async () => {
       for (const { callback } of refreshes) await callback();
       await settle();
@@ -150,11 +162,11 @@ test("the popup lists the tabs agents control, marks those with the debugger, an
   assert.equal(none.elements.release.hidden, true);
 });
 
-test("clicking a tab in the list brings it to the front", async () => {
+test("clicking a tab in the list brings it to the front, in the window it is in now", async () => {
   const popup = openPopup(() => connected({ controlledTabs: [4] }));
   await settle();
   await popup.fireOn(popup.elements.tabs.children[0].children[0], "click");
-  assert.deepEqual(popup.switched, [["tab", 4, { active: true }], ["window", 7, { focused: true }]]);
+  assert.deepEqual(popup.switched, [["tab", 4, { active: true }], ["window", 8, { focused: true }]]);
 });
 
 test("the popup draws itself again every 2 seconds, and keeps the rows it has while nothing changed", async () => {
@@ -173,6 +185,20 @@ test("the popup draws itself again every 2 seconds, and keeps the rows it has wh
   await popup.refresh();
   assert.deepEqual(rows(popup), []);
   assert.equal(popup.elements.summary.hidden, false);
+});
+
+test("a draw that a newer one overtook leaves the newer state on the page", async () => {
+  let status = connected({ controlledTabs: [5] });
+  const popup = openPopup(() => status);
+  await settle(); // the first draw waits for tab 5
+  status = connected({ hostConnected: false });
+  await popup.refresh();
+  assert.equal(popup.elements.state.textContent, "Not connected");
+  popup.answerSlowTab();
+  await settle();
+  assert.equal(popup.elements.state.textContent, "Not connected", "the older draw changed nothing");
+  assert.deepEqual(rows(popup), []);
+  assert.equal(popup.elements.release.hidden, true);
 });
 
 test("the button releases every agent tab and then shows the new state", async () => {
@@ -257,15 +283,25 @@ test("ticking the email box asks Chrome for the identity permissions, and stays 
   declined.elements["share-email"].checked = true;
   await declined.fire("share-email", "change");
   assert.equal(declined.elements["share-email"].checked, false, "the box shows what Chrome holds");
+  assert.equal(declined.elements["share-email-error"].textContent, "Chrome did not turn this on.");
+  assert.equal(declined.elements["share-email-error"].hidden, false);
 });
 
-test("clearing the email box gives the permissions back", async () => {
+test("clearing the email box gives the permissions back, and says so when Chrome keeps them", async () => {
   const popup = openPopup(() => connected(), { emailGranted: true });
   await settle();
   popup.elements["share-email"].checked = false;
   await popup.fire("share-email", "change");
   assert.deepEqual(popup.permissions.calls, [["remove", { permissions: ["identity", "identity.email"] }]]);
   assert.equal(popup.elements["share-email"].checked, false);
+  assert.equal(popup.elements["share-email-error"].hidden, true);
+
+  const kept = openPopup(() => connected(), { emailGranted: true, removable: false });
+  await settle();
+  kept.elements["share-email"].checked = false;
+  await kept.fire("share-email", "change");
+  assert.equal(kept.elements["share-email"].checked, true);
+  assert.equal(kept.elements["share-email-error"].textContent, "Chrome did not turn this off.");
 });
 
 test("the site access box shows what Chrome holds, asks for http and https sites, and gives them back", async () => {

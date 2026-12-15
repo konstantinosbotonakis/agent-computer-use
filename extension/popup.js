@@ -30,25 +30,28 @@ const HOST_STATES = {
 // The popup stays open while the user watches agents work, so it draws itself again this often.
 const REFRESH_MS = 2000;
 let drawnTabs = "";
+let latestDraw = 0;
 
-// A failed request or removal, such as one made while Chrome still runs an older copy of the
-// extension, is shown under the box, which then shows what Chrome holds.
+// A request or removal that Chrome turns down, or that fails, such as one made while Chrome still
+// runs an older copy of the extension, is explained under the box, which then shows what Chrome holds.
 function permissionBox(box, wanted) {
   const error = document.getElementById(`${box.id}-error`);
   const show = async () => {
     box.checked = await chrome.permissions.contains(wanted);
   };
   box.addEventListener("change", async () => {
-    error.hidden = true;
+    const turningOn = box.checked;
+    let problem = "";
     try {
       // request has to be the first thing the change handler awaits, while the click still counts as
       // the user's own action.
-      if (box.checked) await chrome.permissions.request(wanted);
-      else await chrome.permissions.remove(wanted);
+      const changed = turningOn ? await chrome.permissions.request(wanted) : await chrome.permissions.remove(wanted);
+      if (!changed) problem = turningOn ? "Chrome did not turn this on." : "Chrome did not turn this off.";
     } catch (failure) {
-      error.textContent = `Chrome did not change this setting: ${failure.message}`;
-      error.hidden = false;
+      problem = `Chrome did not change this setting: ${failure.message}`;
     }
+    error.textContent = problem;
+    error.hidden = !problem;
     await show();
   });
   show();
@@ -77,9 +80,11 @@ function tabRow({ tab, debuggerAttached }) {
   row.title = tab.url;
   row.append(part("tab-title", tab.title || tab.url), part("tab-site", siteOf(tab.url)));
   if (debuggerAttached) row.append(part("tab-mark", "Debugger"));
-  row.addEventListener("click", () => {
-    chrome.tabs.update(tab.id, { active: true });
-    chrome.windows.update(tab.windowId, { focused: true });
+  row.addEventListener("click", async () => {
+    // The tab can have moved to another window since the row was drawn, so its window is the one
+    // Chrome reports now.
+    const { windowId } = await chrome.tabs.update(tab.id, { active: true });
+    chrome.windows.update(windowId, { focused: true });
   });
   const item = document.createElement("li");
   item.append(row);
@@ -87,20 +92,23 @@ function tabRow({ tab, debuggerAttached }) {
 }
 
 async function render() {
+  const draw = ++latestDraw;
   const status = await chrome.runtime.sendMessage({ type: "status" });
-  const state = status.hostConnected ? "connected" : status.hostConnecting ? "connecting" : "missing";
-  stateBadge.textContent = HOST_STATES[state].badge;
-  stateBadge.className = `state ${state}`;
-  hostMessage.textContent = HOST_STATES[state].help;
-  hostHelp.hidden = state === "connected";
-
   const shown = [];
   for (const tabId of status.controlledTabs) {
     const tab = await chrome.tabs.get(tabId).catch(() => null);
     if (tab) shown.push({ tab, debuggerAttached: status.attachedTabs.includes(tabId) });
   }
-  // The rows are swapped in at once, so two draws that overlap cannot mix them, and only when
-  // something changed, so a row the user is on keeps its focus.
+  // A draw that a newer one started after leaves the page to that one, so a slow answer cannot put
+  // back an older state.
+  if (draw !== latestDraw) return;
+
+  const state = status.hostConnected ? "connected" : status.hostConnecting ? "connecting" : "missing";
+  stateBadge.textContent = HOST_STATES[state].badge;
+  stateBadge.className = `state ${state}`;
+  hostMessage.textContent = HOST_STATES[state].help;
+  hostHelp.hidden = state === "connected";
+  // The rows are drawn again only when something changed, so a row the user is on keeps its focus.
   const drawing = JSON.stringify(shown.map(({ tab, debuggerAttached }) => [tab.id, tab.title, tab.url, debuggerAttached]));
   if (drawing !== drawnTabs) tabList.replaceChildren(...shown.map(tabRow));
   drawnTabs = drawing;
