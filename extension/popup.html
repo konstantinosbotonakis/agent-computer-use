@@ -27,6 +27,8 @@
   <input id="label" maxlength="60" placeholder="For example Work" autocomplete="off">
   <p class="hint">Agents see this name when they choose between your Chrome profiles. <button id="save">Save</button></p>
 </form>
+<label class="check"><input type="checkbox" id="site-access">Let agents read pages without the debugging bar</label>
+<p class="hint">Gives the extension access to the sites agents open. Agents then read pages without Chrome's debugger, so its "started debugging" bar shows only while they act on a page. Their pages show a Stop button, and frames of other extensions that keep the debugger out are removed.</p>
 <label class="check"><input type="checkbox" id="share-email">Show agents this profile's account email</label>
 <p class="hint">Off unless you turn it on. Agents can then tell your profiles apart by account, and the email can reach the AI provider your agent uses.</p>
 <footer><a href="https://github.com/konstantinosbotonakis/agent-computer-use#readme" target="_blank" rel="noopener">Setup and documentation</a></footer>

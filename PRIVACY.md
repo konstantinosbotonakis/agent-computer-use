@@ -11,6 +11,8 @@ The extension works only when coding agents on your computer ask it to. It handl
 - **Website content:** the text, page structure, screenshots, console messages and network request details of tabs that an agent opened or that you asked it to use, and the name, size and address of files that pages in those tabs download.
 - **Input you ask an agent to make:** text the agent types, the clicks, drags and key presses it sends to those tabs, and files on your computer that it puts in a page's file input with `upload_file`.
 
+If you tick **Let agents read pages without the debugging bar** in the popup, Chrome gives the extension access to `http` and `https` sites. The extension uses it only in tabs agents control. There it reads the page with its own scripts instead of the debugger, shows a Stop button, and removes frames of other extensions that keep the debugger out, such as a password manager's offer to save a login. It reads nothing more than the list above, and nothing from your other tabs. Clearing the box takes the access away.
+
 ## What is stored on your computer
 
 The extension keeps three small values in Chrome's extension storage (`chrome.storage.local`), in your profile on your computer. Chrome removes them when you remove the extension.

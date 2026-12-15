@@ -5,13 +5,25 @@ const releaseButton = document.getElementById("release");
 const nameForm = document.getElementById("name");
 const labelInput = document.getElementById("label");
 const emailBox = document.getElementById("share-email");
+const siteBox = document.getElementById("site-access");
 
-// The account email is an optional permission, off until the user ticks the box. Chrome asks the
-// user then, and clearing the box gives the permission back.
+// Each box stands for optional permissions, off until the user ticks it. Chrome asks the user then,
+// and clearing the box gives them back.
 const EMAIL_PERMISSIONS = { permissions: ["identity", "identity.email"] };
+const SITE_ACCESS = { origins: ["http://*/*", "https://*/*"] };
 
-async function showEmailChoice() {
-  emailBox.checked = await chrome.permissions.contains(EMAIL_PERMISSIONS);
+function permissionBox(box, wanted) {
+  const show = async () => {
+    box.checked = await chrome.permissions.contains(wanted);
+  };
+  box.addEventListener("change", async () => {
+    // request has to be the first thing the change handler awaits, while the click still counts as
+    // the user's own action.
+    if (box.checked) await chrome.permissions.request(wanted);
+    else await chrome.permissions.remove(wanted);
+    await show();
+  });
+  show();
 }
 
 async function render() {
@@ -49,13 +61,6 @@ nameForm.addEventListener("submit", async (event) => {
   labelInput.value = label;
 });
 
-emailBox.addEventListener("change", async () => {
-  // request has to be the first thing the change handler awaits, while the click still counts as
-  // the user's own action.
-  if (emailBox.checked) await chrome.permissions.request(EMAIL_PERMISSIONS);
-  else await chrome.permissions.remove(EMAIL_PERMISSIONS);
-  await showEmailChoice();
-});
-
 render();
-showEmailChoice();
+permissionBox(emailBox, EMAIL_PERMISSIONS);
+permissionBox(siteBox, SITE_ACCESS);

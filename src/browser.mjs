@@ -5,23 +5,11 @@ import path from "node:path";
 import { describeHost } from "./hosts.mjs";
 import { animatedPng, pngHeader } from "./apng.mjs";
 import { parseKeyCombo } from "./keys.mjs";
-import {
-  chooseFileInput,
-  describePage,
-  deviceScale,
-  elementBox,
-  focusElement,
-  locateElement,
-  pageHasText,
-  putChosenFiles,
-  receiveFilePart,
-  revealElement,
-  runOnSite,
-  scrollPage,
-  selectOptions,
-  snapshotPage,
-} from "./page-scripts.mjs";
 
+// The functions that read and use pages. The extension has its own copy, and runs it when it has
+// site access and the two copies are the same file.
+const PAGE_SCRIPTS = fs.readFileSync(new URL("../extension/page-scripts.js", import.meta.url), "utf8");
+const PAGE_SCRIPTS_DIGEST = crypto.createHash("sha256").update(PAGE_SCRIPTS).digest("hex");
 const SNAPSHOT_MAX_LENGTH = 40_000;
 // find lists at most this many elements. The page script stops collecting there too.
 const FIND_LIMIT = 50;
@@ -103,6 +91,13 @@ export function siteAllowed(url, sites) {
   return sites.some((site) => host === site || host.endsWith("." + site));
 }
 
+// Tells the agent of a dialog the page opened, and how it can be answered. One that opened while the
+// debugger was off, Chrome tells no debugger about, and so only the user can answer it.
+function dialogNote({ type, message, userOnly }) {
+  const answer = userOnly ? "It opened while the debugger was off, so only the user can answer it. Ask them to answer it in the tab." : "Answer it with handle_dialog.";
+  return `The page opened a JavaScript ${type}: "${message}". ${answer}`;
+}
+
 function truncate(text, limit) {
   return text.length > limit ? `${text.slice(0, limit)}… [${text.length - limit} more characters]` : text;
 }
@@ -173,7 +168,7 @@ function chromeError(error, tabId) {
     // Not JSON, so it is plain text already.
   }
   if (/different extension/.test(message)) {
-    message = `Chrome does not let Agent Computer Use control tab ${tabId} while the page shows a frame of another extension, such as a password manager's offer to save a login. Open the page again with tab_open. A new tab has the same cookies, so a login carries over. Close this tab with tab_close if you opened it.`;
+    message = `Chrome does not let Agent Computer Use control tab ${tabId} while the page shows a frame of another extension, such as a password manager's offer to save a login. The extension removes such frames itself when the user has given it site access in its popup. Otherwise, open the page again with tab_open. A new tab has the same cookies, so a login carries over. Close this tab with tab_close if you opened it.`;
   }
   // An extension older than this MCP server refuses the commands of tools it does not know yet.
   if (/^The DevTools command \S+ is not allowed\./.test(message)) {
@@ -192,6 +187,8 @@ class TabState {
   dialog = null;
   snapshotTaken = false;
   refsLostByReattach = false;
+  pageScriptsWithoutDebugger = false; // whether the latest page script ran in the extension's world, which outlasts the debugger
+  refsWithoutDebugger = false; // whether the latest snapshot's references are in the extension's world
   viewport = null; // the size set with viewport, applied again whenever the debugger attaches afresh
   dragData = null; // what Chrome handed over when it took over an HTML drag, during a drag
   recording = null; // { frames: [{ png, at }], missed }, from recording start until stop
@@ -199,6 +196,7 @@ class TabState {
   networkRequests = new Map(); // request id -> summary
   downloads = new Map(); // download id -> { file, url, state, receivedBytes, totalBytes, startedAt }
   navigationWaits = new Set(); // navigations that a tool is waiting to see finish
+  dialogWaits = new Set(); // page scripts that a dialog the page opens holds up
   uploads = Promise.resolve(); // the latest upload_file, which the next one waits for
 }
 
@@ -211,14 +209,18 @@ export class Browser {
   #owned = new Set(); // ids of the tabs this agent opened or claimed and still controls
   #stopped = new Map(); // tab id -> why the agent lost the tab, until it claims the tab again
   #sites; // the sites agents may use, or null for all
+  #removeExtensionFrames;
+  #calls = new Map(); // tab id -> tool calls under way on it
 
   // claim and evaluate say whether the tab_claim and evaluate tools are on, so that what Browser tells
   // an agent never sends it to a tool it does not have. sites is the list from parseSites.
-  constructor(broker, { loadTimeoutMs = LOAD_TIMEOUT_MS, claim = true, evaluate = true, sites = null } = {}) {
+  // removeExtensionFrames lets the extension remove other extensions' frames that keep the debugger out.
+  constructor(broker, { loadTimeoutMs = LOAD_TIMEOUT_MS, claim = true, evaluate = true, sites = null, removeExtensionFrames = true } = {}) {
     this.#broker = broker;
     this.#loadTimeoutMs = loadTimeoutMs;
     this.#hints = { claim, evaluate };
     this.#sites = sites;
+    this.#removeExtensionFrames = removeExtensionFrames;
     broker.onEvent((message) => this.#handleEvent(message));
   }
 
@@ -243,6 +245,8 @@ export class Browser {
       } else if (params.reason === "canceled_by_user") {
         // The user dismissed Chrome's debugging bar to stop the agent.
         this.#stopped.set(params.tabId, `The user stopped agent control of tab ${params.tabId} by dismissing Chrome's debugging bar. Ask the user before continuing.${this.#hints.claim ? " If they agree, take the tab back with tab_claim." : ""}`);
+      } else if (params.reason === "stopped_in_page") {
+        this.#stopped.set(params.tabId, `The user stopped agent control of tab ${params.tabId} with the Stop button on the page. Ask the user before continuing.${this.#hints.claim ? " If they agree, take the tab back with tab_claim." : ""}`);
       } else if (params.reason === "blocked_address") {
         this.#stopped.set(params.tabId, `Tab ${params.tabId} went to a page that agents may not control (a browser page or an extension's page), so it was released. Open a new tab instead.`);
       } else {
@@ -254,6 +258,17 @@ export class Browser {
     if (!state) return;
     if (event === "tab.detached") {
       state.worldContextId = null;
+    } else if (event === "tab.updated") {
+      state.url = params.url;
+    } else if (event === "tab.dialog") {
+      // A dialog that the page opened while the debugger was off. A closing reported this way ends
+      // only such a dialog, since the debugger's own events track the others.
+      if (params.open) {
+        state.dialog = this.#dialogFrom(params.url, { type: params.type, message: params.message, defaultPrompt: "", userOnly: true });
+        for (const stopWaiting of state.dialogWaits) stopWaiting();
+      } else if (state.dialog?.userOnly) {
+        state.dialog = null;
+      }
     } else if (event === "cdp.event") {
       this.#handleDevToolsEvent(state, params.method, params.params);
     }
@@ -308,8 +323,9 @@ export class Browser {
         break;
       }
       case "Page.javascriptDialogOpening":
-        state.dialog = { type: params.type, message: params.message, defaultPrompt: params.defaultPrompt ?? "" };
+        state.dialog = this.#dialogFrom(params.url, { type: params.type, message: params.message, defaultPrompt: params.defaultPrompt ?? "" });
         this.#navigationEvent(state, { dialog: true });
+        for (const stopWaiting of state.dialogWaits) stopWaiting();
         break;
       case "Page.javascriptDialogClosed":
         state.dialog = null;
@@ -378,40 +394,52 @@ export class Browser {
 
   // Attaches the debugger if needed and turns on the event streams this class relies on. Refuses a
   // tab on a site outside AGENT_COMPUTER_USE_SITES, unless anySite, for navigate, which leads back.
-  async #ready(tabId, { allowDialog = false, anySite = false } = {}) {
+  // A tool that only reads the page leaves the debugger, and Chrome's debugging bar, off: the
+  // extension runs its page scripts when it has site access, and #runInPage attaches when it does
+  // not. A viewport lasts only while the debugger is attached, though. Tools whose page scripts
+  // fire the page's own events (select_option, scroll, upload_file) attach, because the page's
+  // handlers can open a dialog, which only the debugger reports and answers.
+  async #ready(tabId, { allowDialog = false, anySite = false, readOnly = false } = {}) {
     if (this.#stopped.has(tabId)) throw new Error(this.#stopped.get(tabId));
     const state = this.#state(tabId);
-    const { fresh } = await this.#broker.request("tabs.attach", { tabId }).catch((error) => {
+    // Checked before the attach too, so a page known to be on another site gets no debugger, and no
+    // frame removed, and after it, because a fresh attach learns where the tab is.
+    if (!anySite) this.#requireSite(tabId, state);
+    // A dialog that opened while the debugger was off holds the page up, and the debugger could
+    // neither attach nor answer it.
+    if (state.dialog?.userOnly) throw new Error(dialogNote(state.dialog));
+    if (!readOnly || state.viewport) await this.#attach(tabId, state);
+    if (!anySite) this.#requireSite(tabId, state);
+    if (state.dialog && !allowDialog) throw new Error(dialogNote(state.dialog));
+    return state;
+  }
+
+  async #attach(tabId, state) {
+    const { fresh } = await this.#broker.request("tabs.attach", { tabId, removeExtensionFrames: this.#removeExtensionFrames, sites: this.#sites }).catch((error) => {
       throw chromeError(error, tabId);
     });
-    if (fresh) {
-      // Everything the page did while the debugger was off is unknown, and the isolated world with
-      // the snapshot's references is gone. Runtime.enable and Log.enable replay what the page
-      // logged earlier, so start the list again and let them fill it.
-      state.worldContextId = null;
-      state.pageContext = null;
-      state.dialog = null;
-      state.loading = false;
-      state.consoleMessages = [];
-      if (state.snapshotTaken) state.refsLostByReattach = true;
-      await this.cdp(tabId, "Page.enable");
-      const { frame } = (await this.cdp(tabId, "Page.getFrameTree")).frameTree;
-      state.mainFrameId = frame.id;
-      state.url = frame.url;
-      await this.cdp(tabId, "Runtime.enable");
-      await this.cdp(tabId, "Log.enable");
-      // Only the list of requests is read, never what came back, so no response bodies are kept.
-      await this.cdp(tabId, "Network.enable", { maxTotalBufferSize: 100_000, maxResourceBufferSize: 50_000 });
-      // Lets background tabs behave as if focused, so focus and keyboard events work.
-      await this.cdp(tabId, "Emulation.setFocusEmulationEnabled", { enabled: true });
-      // Chrome forgets a viewport size when the debugger detaches.
-      if (state.viewport) await this.#applyViewport(tabId, state);
-    }
-    if (!anySite) this.#requireSite(tabId, state);
-    if (state.dialog && !allowDialog) {
-      throw new Error(`A JavaScript ${state.dialog.type} is open: "${state.dialog.message}". Answer it with handle_dialog first.`);
-    }
-    return state;
+    if (!fresh) return;
+    // Everything the page did while the debugger was off is unknown, and an isolated world it made,
+    // with the snapshot's references, is gone. Runtime.enable and Log.enable replay what the page
+    // logged earlier, so start the list again and let them fill it.
+    state.worldContextId = null;
+    state.pageContext = null;
+    state.dialog = null;
+    state.loading = false;
+    state.consoleMessages = [];
+    if (state.snapshotTaken && !state.refsWithoutDebugger) state.refsLostByReattach = true;
+    await this.cdp(tabId, "Page.enable");
+    const { frame } = (await this.cdp(tabId, "Page.getFrameTree")).frameTree;
+    state.mainFrameId = frame.id;
+    state.url = frame.url;
+    await this.cdp(tabId, "Runtime.enable");
+    await this.cdp(tabId, "Log.enable");
+    // Only the list of requests is read, never what came back, so no response bodies are kept.
+    await this.cdp(tabId, "Network.enable", { maxTotalBufferSize: 100_000, maxResourceBufferSize: 50_000 });
+    // Lets background tabs behave as if focused, so focus and keyboard events work.
+    await this.cdp(tabId, "Emulation.setFocusEmulationEnabled", { enabled: true });
+    // Chrome forgets a viewport size when the debugger detaches.
+    if (state.viewport) await this.#applyViewport(tabId, state);
   }
 
   #requireSite(tabId, state) {
@@ -427,6 +455,33 @@ export class Browser {
     this.#requireSite(tabId, state);
   }
 
+  // Runs one tool call on a tab. When the last call under way on the tab ends and nothing needs the
+  // debugger until the next one, the extension is asked to detach it soon, which takes Chrome's
+  // debugging bar away: the snapshot's references live outside it, and no viewport or recording
+  // holds it. (The bar would come and go with the debugger, changing the size of the page between
+  // the frames of a recording.) A call that is still under way, such as a long upload, may need it.
+  async during(tabId, run) {
+    this.#calls.set(tabId, (this.#calls.get(tabId) ?? 0) + 1);
+    try {
+      return await run();
+    } finally {
+      const left = this.#calls.get(tabId) - 1;
+      if (left) this.#calls.set(tabId, left);
+      else {
+        this.#calls.delete(tabId);
+        await this.#idle(tabId);
+      }
+    }
+  }
+
+  // The tool call answers only once the extension has the request, so that no request of a later tool
+  // call can reach the extension first and have its time cut short.
+  async #idle(tabId) {
+    const state = this.#tabs.get(tabId);
+    if (!state?.pageScriptsWithoutDebugger || state.viewport || state.recording) return;
+    await this.#broker.request("tabs.idle", { tabId }).catch(() => {});
+  }
+
   async #worldContext(tabId) {
     const state = this.#state(tabId);
     if (state.worldContextId) return state.worldContextId;
@@ -440,10 +495,63 @@ export class Browser {
     return executionContextId;
   }
 
-  // Runs one of the page-scripts.mjs functions in the agent's isolated world, through runOnSite,
-  // which does nothing in a page outside AGENT_COMPUTER_USE_SITES.
-  async #runInPage(tabId, pageFunction, args = {}, timeoutMs) {
-    const expression = `(${runOnSite.toString()})(${pageFunction.toString()}, ${JSON.stringify(args)}, ${JSON.stringify(this.#sites)})`;
+  // Runs one of the functions of extension/page-scripts.js, by name, through its runOnSite, which
+  // does nothing in a page outside AGENT_COMPUTER_USE_SITES: through the extension when it can, and
+  // otherwise in an isolated world that the debugger makes.
+  async #runInPage(tabId, name, args = {}, timeoutMs) {
+    const state = this.#state(tabId);
+    // A dialog that the page opens, from an event the script fired say, holds the script up until it
+    // is answered. The agent hears of the dialog at once, instead of after the time allowed. The wait
+    // for it starts first, so that a dialog reported while the script is sent is not missed.
+    let stopWaiting;
+    const dialog = new Promise((resolve) => {
+      stopWaiting = () => resolve({ dialog: state.dialog });
+      state.dialogWaits.add(stopWaiting);
+      // One reported already holds it up as well.
+      if (state.dialog) stopWaiting();
+    });
+    const run = (async () => {
+      const reply = await this.#runWithoutDebugger(tabId, name, args, timeoutMs);
+      const value = reply.ran ? reply.value : await this.#runWithDebugger(tabId, state, name, args, timeoutMs);
+      return { ran: Boolean(reply.ran), value };
+    })();
+    try {
+      const outcome = await Promise.race([run, dialog]);
+      if (outcome.dialog) {
+        run.catch(() => {}); // it answers once the dialog is gone, and nobody waits for it then
+        throw new Error(dialogNote(outcome.dialog));
+      }
+      state.pageScriptsWithoutDebugger = outcome.ran;
+      if (outcome.value?.error) throw new Error(this.#withResetNote(tabId, outcome.value.error, outcome.ran));
+      return outcome.value;
+    } finally {
+      state.dialogWaits.delete(stopWaiting);
+    }
+  }
+
+  // The extension's answer: { ran: true, value, url }, or { ran: false, reason, url, status } when it
+  // cannot run page scripts in the tab.
+  async #runWithoutDebugger(tabId, name, args, timeoutMs) {
+    const state = this.#state(tabId);
+    const urlBefore = state.url;
+    const call = { name, args, sites: this.#sites };
+    const reply = await this.#broker.request("page.run", { tabId, name: "runOnSite", args: call, scripts: PAGE_SCRIPTS_DIGEST }, timeoutMs).catch((error) => {
+      // An extension older than this MCP server has no page.run.
+      if (/^Unknown operation/.test(error.message)) return { ran: false };
+      throw chromeError(error, tabId);
+    });
+    if (!reply.ran) return reply;
+    // The extension read the address before the script ran. One heard while it ran, such as where a
+    // navigation the script set off went, is newer.
+    if (state.url === urlBefore) state.url = reply.url;
+    this.#refuseOffSite(tabId, reply.value);
+    return reply;
+  }
+
+  async #runWithDebugger(tabId, state, name, args, timeoutMs) {
+    await this.#attach(tabId, state);
+    // The file only declares functions and sets globals, so it can run again in the same world.
+    const expression = `${PAGE_SCRIPTS}\nglobalThis.agentComputerUsePage.runOnSite(${JSON.stringify({ name, args, sites: this.#sites })})`;
     for (let attempt = 1; ; attempt++) {
       const contextId = await this.#worldContext(tabId);
       try {
@@ -456,14 +564,12 @@ export class Browser {
         if (response.exceptionDetails) {
           throw new Error(response.exceptionDetails.exception?.description ?? response.exceptionDetails.text);
         }
-        const value = response.result.value;
-        this.#refuseOffSite(tabId, value);
-        if (value?.error) throw new Error(this.#withResetNote(tabId, value.error));
-        return value;
+        this.#refuseOffSite(tabId, response.result.value);
+        return response.result.value;
       } catch (error) {
         // The isolated world disappears when the page navigates; create a new one once.
         if (attempt === 1 && !(error instanceof OffSiteError) && /context/i.test(error.message)) {
-          this.#state(tabId).worldContextId = null;
+          state.worldContextId = null;
           continue;
         }
         throw error;
@@ -471,10 +577,16 @@ export class Browser {
     }
   }
 
-  // References live in the isolated world, which a new attach replaces. Say so, so the agent does
-  // not think the page changed under it.
-  #withResetNote(tabId, message) {
-    if (!this.#state(tabId).refsLostByReattach || !/Take a new snapshot/.test(message)) return message;
+  // References live in one script world: the extension's, or an isolated world that the debugger
+  // makes and a new attach replaces. Say why they are gone, so the agent does not think the page
+  // changed under it. withoutDebugger says which world the failed call ran in.
+  #withResetNote(tabId, message, withoutDebugger) {
+    const state = this.#state(tabId);
+    if (!state.snapshotTaken || !/Take a new snapshot/.test(message)) return message;
+    if (state.refsWithoutDebugger !== withoutDebugger) {
+      return `${message} That snapshot's references are in another script world: site access was turned ${withoutDebugger ? "on" : "off"} in the extension's popup since, or the page is one the extension cannot run scripts in.`;
+    }
+    if (!state.refsLostByReattach) return message;
     return `${message} The connection to this tab was reset since that snapshot (the debugger detached after a quiet spell, or was attached again), which clears every reference.`;
   }
 
@@ -483,14 +595,17 @@ export class Browser {
     const deadline = Date.now() + this.#loadTimeoutMs;
     while (Date.now() < deadline) {
       try {
-        const { result } = await this.cdp(tabId, "Runtime.evaluate", {
-          expression: "({ readyState: document.readyState, url: location.href })",
-          returnByValue: true,
-        });
-        if (result.value.readyState === "complete" && !(leaveBlank && result.value.url === "about:blank")) return "";
+        const reply = await this.#runWithoutDebugger(tabId, "documentState", {});
+        // A new tab shows a blank page until its page arrives, and the extension cannot run scripts in
+        // that, or in a page that has not started yet. Waiting is better than attaching the debugger.
+        const opening = !reply.ran && reply.reason === "page" && (reply.status === "loading" || reply.url === "about:blank");
+        if (!opening) {
+          const { readyState, url } = reply.ran ? reply.value : await this.#runInPage(tabId, "documentState");
+          if (readyState === "complete" && !(leaveBlank && url === "about:blank")) return "";
+        }
       } catch (error) {
         // A page that redirects replaces its execution context while this waits. Ask again.
-        if (!/context|navigated|destroyed/i.test(error.message)) throw error;
+        if (error instanceof OffSiteError || !/context|navigated|destroyed|removed/i.test(error.message)) throw error;
       }
       await sleep(250);
     }
@@ -586,14 +701,13 @@ export class Browser {
       `${prefix}\nThe tab went to ${state.url.slice(0, 200)}, which is not on one of the sites in AGENT_COMPUTER_USE_SITES (${this.#sites.join(", ")}). Navigate back to one of them, or close the tab.`;
     if (!this.#onSite(state)) return offSiteNote();
     await this.#recordFrame(tabId, state);
-    const dialogNote = () => `${prefix}\nThe page opened a JavaScript ${state.dialog.type}: "${state.dialog.message}". Answer it with handle_dialog.`;
-    if (state.dialog) return dialogNote();
+    if (state.dialog) return `${prefix}\n${dialogNote(state.dialog)}`;
     try {
-      const { title, url } = await this.#runInPage(tabId, describePage, {}, 5_000);
+      const { title, url } = await this.#runInPage(tabId, "describePage", {}, 5_000);
       return `${prefix}\nPage: ${title}\nURL: ${url}`;
     } catch (error) {
       if (error instanceof OffSiteError) return offSiteNote();
-      if (state.dialog) return dialogNote();
+      if (state.dialog) return `${prefix}\n${dialogNote(state.dialog)}`;
       throw error;
     }
   }
@@ -631,7 +745,7 @@ export class Browser {
     const { tabId } = await this.#broker.request("tabs.open", { url, group, color, defaultColor });
     this.#owned.add(tabId);
     try {
-      await this.#ready(tabId);
+      await this.#ready(tabId, { readOnly: true });
       const note = url && url !== "about:blank" ? await this.#waitForDocument(tabId, { leaveBlank: true }) : "";
       return await this.#summary(tabId, `Opened tab ${tabId} in the background, in the tab group "${group}".${note ? ` ${note}` : ""}`);
     } catch (error) {
@@ -646,7 +760,7 @@ export class Browser {
     this.#stopped.delete(tabId);
     this.#tabs.delete(tabId);
     this.#owned.add(tabId);
-    await this.#ready(tabId);
+    await this.#ready(tabId, { readOnly: true });
     return this.#summary(tabId, `You now control tab ${tabId}. It stays in its current group and position.`);
   }
 
@@ -686,24 +800,33 @@ export class Browser {
     return state.url === undefined || siteAllowed(state.url, this.#sites);
   }
 
+  // A dialog as the agent learns of it: without its text when the page that opened it, at url, is not
+  // on one of the sites in AGENT_COMPUTER_USE_SITES.
+  #dialogFrom(url, dialog) {
+    if (siteAllowed(url, this.#sites)) return dialog;
+    return { ...dialog, message: "[left out: the page that opened it is not on one of the sites in AGENT_COMPUTER_USE_SITES]", defaultPrompt: "" };
+  }
+
   async snapshot(tabId) {
-    await this.#ready(tabId);
-    const { text, truncated } = await this.#runInPage(tabId, snapshotPage, { maxLength: SNAPSHOT_MAX_LENGTH });
+    await this.#ready(tabId, { readOnly: true });
+    const { text, truncated } = await this.#runInPage(tabId, "snapshotPage", { maxLength: SNAPSHOT_MAX_LENGTH });
     const state = this.#state(tabId);
     state.snapshotTaken = true;
     state.refsLostByReattach = false;
+    state.refsWithoutDebugger = state.pageScriptsWithoutDebugger;
     if (!truncated) return text;
     return `${text}\n[Snapshot truncated at ${SNAPSHOT_MAX_LENGTH} characters. Use find to look for an element, ${this.#hints.evaluate ? "page_text or evaluate" : "page_text"} to read the rest, or scroll.]`;
   }
 
   // The elements whose role is role and whose name contains name, with references for the tools.
   async find(tabId, { role, name }) {
-    await this.#ready(tabId);
+    await this.#ready(tabId, { readOnly: true });
     const query = { role: role?.trim().toLowerCase() || undefined, name: name?.trim().toLowerCase() || undefined };
-    const { matches, total } = await this.#runInPage(tabId, snapshotPage, { maxLength: Number.MAX_SAFE_INTEGER, find: query });
+    const { matches, total } = await this.#runInPage(tabId, "snapshotPage", { maxLength: Number.MAX_SAFE_INTEGER, find: query });
     const state = this.#state(tabId);
     state.snapshotTaken = true;
     state.refsLostByReattach = false;
+    state.refsWithoutDebugger = state.pageScriptsWithoutDebugger;
     const asked = [query.role && `role ${query.role}`, query.name && `a name containing "${query.name}"`].filter(Boolean).join(" and ");
     if (!total) return `Nothing on the page has ${asked}. Take a snapshot to see what there is.`;
     const head =
@@ -715,14 +838,14 @@ export class Browser {
 
   // The text the page shows, or the part of it that ref stands for, one block per line.
   async pageText(tabId, { ref }) {
-    await this.#ready(tabId);
-    const { text, truncated } = await this.#runInPage(tabId, snapshotPage, { maxLength: RESULT_LIMIT, read: { ref } });
+    await this.#ready(tabId, { readOnly: true });
+    const { text, truncated } = await this.#runInPage(tabId, "snapshotPage", { maxLength: RESULT_LIMIT, read: { ref } });
     if (truncated) return `${text}\n[Text cut at ${RESULT_LIMIT} characters. Pass the ref of one part of the page to read only that part.]`;
     return text || "The page shows no text.";
   }
 
   async #mouseAt(tabId, ref, events) {
-    const { x, y } = await this.#runInPage(tabId, locateElement, { ref });
+    const { x, y } = await this.#runInPage(tabId, "locateElement", { ref });
     for (const event of events) await this.cdp(tabId, "Input.dispatchMouseEvent", { x, y, ...event });
   }
 
@@ -753,7 +876,7 @@ export class Browser {
 
   async type(tabId, { ref, text, clear = false, submit = false }) {
     await this.#ready(tabId);
-    await this.#runInPage(tabId, focusElement, { ref, clear });
+    await this.#runInPage(tabId, "focusElement", { ref, clear });
     if (text) await this.cdp(tabId, "Input.insertText", { text });
     else if (clear) await this.#pressKey(tabId, "Backspace");
     if (submit) {
@@ -772,7 +895,7 @@ export class Browser {
 
   async selectOption(tabId, { ref, values }) {
     const state = await this.#ready(tabId);
-    const { selected } = await this.#runInPage(tabId, selectOptions, { ref, values });
+    const { selected } = await this.#runInPage(tabId, "selectOptions", { ref, values });
     await this.#recordFrame(tabId, state);
     return `Selected ${selected.map((label) => `"${label}"`).join(", ")} in ${ref}.`;
   }
@@ -780,12 +903,12 @@ export class Browser {
   async scroll(tabId, { ref, pages = 1 }) {
     const state = await this.#ready(tabId);
     if (ref) {
-      await this.#runInPage(tabId, revealElement, { ref });
+      await this.#runInPage(tabId, "revealElement", { ref });
       await this.#recordFrame(tabId, state);
       return `Scrolled ${ref} into view.`;
     }
-    const { viewportHeight } = await this.#runInPage(tabId, scrollPage, { pixels: 0 });
-    const position = await this.#runInPage(tabId, scrollPage, { pixels: Math.round(pages * viewportHeight * 0.9) });
+    const { viewportHeight } = await this.#runInPage(tabId, "scrollPage", { pixels: 0 });
+    const position = await this.#runInPage(tabId, "scrollPage", { pixels: Math.round(pages * viewportHeight * 0.9) });
     await this.#recordFrame(tabId, state);
     return `Scrolled to ${position.scrollY} of ${position.pageHeight} pixels (viewport ${position.viewportHeight}).`;
   }
@@ -797,12 +920,12 @@ export class Browser {
     if (format === "jpeg") options.quality = 80;
     if (ref) {
       // The element alone, at full resolution. The box is in CSS pixels of the whole page.
-      const box = await this.#runInPage(tabId, elementBox, { ref });
+      const box = await this.#runInPage(tabId, "elementBox", { ref });
       options.captureBeyondViewport = true;
       options.clip = { ...box, scale: 1 };
     } else if (fullPage) {
       const { cssContentSize } = await this.cdp(tabId, "Page.getLayoutMetrics");
-      const { ratio } = await this.#runInPage(tabId, deviceScale);
+      const { ratio } = await this.#runInPage(tabId, "deviceScale");
       const longestSide = Math.max(cssContentSize.width, cssContentSize.height) * ratio;
       const scale = Math.min(1, MAX_SCREENSHOT_SIDE / longestSide);
       options.clip = { x: 0, y: 0, width: cssContentSize.width, height: cssContentSize.height, scale };
@@ -834,8 +957,8 @@ export class Browser {
   // drag events. A page that follows the pointer itself gets the mouse moves and the release.
   async drag(tabId, { from, to }) {
     const state = await this.#ready(tabId);
-    const start = await this.#runInPage(tabId, locateElement, { ref: from });
-    const end = await this.#runInPage(tabId, locateElement, { ref: to, scroll: false });
+    const start = await this.#runInPage(tabId, "locateElement", { ref: from });
+    const end = await this.#runInPage(tabId, "locateElement", { ref: to, scroll: false });
     const mouse = (type, { x, y }, extra = {}) => this.cdp(tabId, "Input.dispatchMouseEvent", { type, x, y, button: "left", ...extra });
     state.dragData = null;
     await this.cdp(tabId, "Input.setInterceptDrags", { enabled: true });
@@ -891,7 +1014,7 @@ export class Browser {
 
   async #upload(tabId, { ref, paths }) {
     await this.#ready(tabId);
-    await this.#runInPage(tabId, chooseFileInput, { ref, count: paths.length });
+    await this.#runInPage(tabId, "chooseFileInput", { ref, count: paths.length });
     for (const file of paths) {
       const bytes = fs.readFileSync(file);
       const name = path.basename(file);
@@ -899,10 +1022,10 @@ export class Browser {
       // An empty file still needs its one, last, part.
       for (let start = 0; start === 0 || start < bytes.length; start += UPLOAD_PART_BYTES) {
         const data = bytes.subarray(start, start + UPLOAD_PART_BYTES).toString("base64");
-        await this.#runInPage(tabId, receiveFilePart, { data, name, type, last: start + UPLOAD_PART_BYTES >= bytes.length });
+        await this.#runInPage(tabId, "receiveFilePart", { data, name, type, last: start + UPLOAD_PART_BYTES >= bytes.length });
       }
     }
-    await this.#runInPage(tabId, putChosenFiles);
+    await this.#runInPage(tabId, "putChosenFiles");
     return this.#summary(tabId, `Chose ${paths.map((file) => path.basename(file)).join(", ")} in the file input${ref ? ` of ${ref}` : ""}.`);
   }
 
@@ -1016,7 +1139,7 @@ export class Browser {
   // Without text or textGone, waits seconds. With them, waits until one is true, for at most
   // seconds, 15 unless given. Never longer than 30 seconds.
   async waitFor(tabId, { text, textGone, seconds }) {
-    await this.#ready(tabId);
+    await this.#ready(tabId, { readOnly: true });
     const limit = Math.min(seconds ?? 15, 30);
     if (!text && !textGone) {
       await sleep(limit * 1000);
@@ -1024,7 +1147,7 @@ export class Browser {
     }
     const deadline = Date.now() + limit * 1000;
     while (Date.now() < deadline) {
-      const { hasText, hasTextGone } = await this.#runInPage(tabId, pageHasText, { text, textGone });
+      const { hasText, hasTextGone } = await this.#runInPage(tabId, "pageHasText", { text, textGone });
       if (text && hasText) return `"${text}" is on the page.`;
       if (textGone && !hasTextGone) return `"${textGone}" is no longer on the page.`;
       await sleep(300);

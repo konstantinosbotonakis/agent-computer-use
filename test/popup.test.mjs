@@ -10,12 +10,13 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
 
 // Runs extension/popup.js against a small stand-in for the page's elements (there is no DOM library
 // here) and for chrome.runtime, chrome.tabs and chrome.permissions. status is what the background
-// worker would say. emailGranted is whether the email permission is held, and userAccepts is the
-// user's answer when Chrome asks for it.
-function openPopup(status, { emailGranted = false, userAccepts = true } = {}) {
+// worker would say. emailGranted and sitesGranted say whether the email permissions and site access
+// are held, and userAccepts is the user's answer when Chrome asks for either.
+function openPopup(status, { emailGranted = false, sitesGranted = false, userAccepts = true } = {}) {
   const handlers = {};
   const sent = [];
-  const permissions = { granted: emailGranted, calls: [] };
+  const permissions = { granted: { email: emailGranted, sites: sitesGranted }, calls: [] };
+  const kind = (wanted) => (wanted.origins ? "sites" : "email");
   const element = (id) => {
     const found = {
       id,
@@ -48,15 +49,15 @@ function openPopup(status, { emailGranted = false, userAccepts = true } = {}) {
     },
     tabs: { get: async (tabId) => (tabId === 99 ? Promise.reject(new Error("gone")) : { id: tabId, title: `Tab ${tabId}`, url: `https://example.com/${tabId}` }) },
     permissions: {
-      contains: async () => permissions.granted,
+      contains: async (wanted) => permissions.granted[kind(wanted)],
       request: async (wanted) => {
         permissions.calls.push(["request", JSON.parse(JSON.stringify(wanted))]);
-        permissions.granted = userAccepts;
+        permissions.granted[kind(wanted)] = userAccepts;
         return userAccepts;
       },
       remove: async (wanted) => {
         permissions.calls.push(["remove", JSON.parse(JSON.stringify(wanted))]);
-        permissions.granted = false;
+        permissions.granted[kind(wanted)] = false;
         return true;
       },
     },
@@ -190,4 +191,25 @@ test("clearing the email box gives the permissions back", async () => {
   await popup.fire("share-email", "change");
   assert.deepEqual(popup.permissions.calls, [["remove", { permissions: ["identity", "identity.email"] }]]);
   assert.equal(popup.elements["share-email"].checked, false);
+});
+
+test("the site access box shows what Chrome holds, asks for http and https sites, and gives them back", async () => {
+  const sites = { origins: ["http://*/*", "https://*/*"] };
+  const popup = openPopup(() => connected(), { emailGranted: true });
+  await settle();
+  assert.equal(popup.elements["site-access"].checked, false, "off, whatever the email box says");
+  popup.elements["site-access"].checked = true;
+  await popup.fire("site-access", "change");
+  assert.equal(popup.elements["site-access"].checked, true);
+  popup.elements["site-access"].checked = false;
+  await popup.fire("site-access", "change");
+  assert.deepEqual(popup.permissions.calls, [["request", sites], ["remove", sites]]);
+  assert.equal(popup.elements["site-access"].checked, false);
+  assert.equal(popup.elements["share-email"].checked, true, "the email box is left alone");
+
+  const declined = openPopup(() => connected(), { userAccepts: false });
+  await settle();
+  declined.elements["site-access"].checked = true;
+  await declined.fire("site-access", "change");
+  assert.equal(declined.elements["site-access"].checked, false);
 });

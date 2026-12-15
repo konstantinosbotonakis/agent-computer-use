@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Browser } from "../src/browser.mjs";
-import { createFakeBroker } from "./fake-broker.mjs";
+import { createFakeBroker, pageCall } from "./fake-broker.mjs";
 
 test("after the user stops the agent on a tab, tools refuse it until the tab is claimed again", async () => {
   const broker = createFakeBroker();
@@ -42,7 +42,7 @@ function pageBroker(options) {
     ops: { "tabs.attach": () => ({ fresh: control.attachFresh }) },
     cdp: {
       "Runtime.evaluate": ({ expression }) => {
-        const name = ["snapshotPage", "locateElement", "describePage"].find((candidate) => expression.includes(`function ${candidate}`));
+        const name = pageCall(expression)?.name;
         const answer = control.pageScript[name]?.() ?? (name === "snapshotPage" ? { text: "Page: T", refCount: 1 } : { title: "Title", url: "https://example.com/" });
         return { result: { value: answer } };
       },
@@ -57,7 +57,7 @@ test("a fresh attach forgets a dialog and the loading state from before", async 
   const { broker, browser, control } = pageBroker();
   await browser.claimTab(5);
   broker.cdpEvent(5, "Page.javascriptDialogOpening", dialogOpening);
-  await assert.rejects(browser.evaluate(5, { expression: "1" }), /A JavaScript alert is open/);
+  await assert.rejects(browser.evaluate(5, { expression: "1" }), /The page opened a JavaScript alert/);
 
   control.attachFresh = true;
   assert.match(await browser.evaluate(5, { expression: "1" }), /Title/, "the dialog is not remembered after the debugger attached again");
@@ -93,7 +93,7 @@ test("handle_dialog stops remembering a dialog that is already gone, but keeps i
 
   broker.cdpEvent(5, "Page.javascriptDialogOpening", dialogOpening);
   await assert.rejects(browser.handleDialog(5, { accept: true }), /Timed out/);
-  await assert.rejects(browser.evaluate(5, { expression: "1" }), /A JavaScript alert is open/, "the dialog may still be open");
+  await assert.rejects(browser.evaluate(5, { expression: "1" }), /The page opened a JavaScript alert/, "the dialog may still be open");
 });
 
 test("an error about a lost reference says when the connection to the tab was reset", async () => {
@@ -120,8 +120,9 @@ test("a reset before any snapshot adds no note", async () => {
   await assert.rejects(browser.click(5, { ref: "e1" }), (error) => !/reset/.test(error.message));
 });
 
-// openTab waits for the document with Runtime.evaluate calls that carry no context id.
-const isReadyStateCheck = ({ expression }) => expression.includes("document.readyState");
+// Without site access, openTab waits for the document with the page function documentState, run
+// through the debugger.
+const isReadyStateCheck = ({ expression }) => pageCall(expression)?.name === "documentState";
 const readyState = (readyState, url = "https://example.com/") => ({ result: { value: { readyState, url } } });
 
 test("open_tab asks again when the page replaces its execution context while loading", async () => {

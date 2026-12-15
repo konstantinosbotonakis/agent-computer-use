@@ -15,6 +15,7 @@
   "permissions": [
     "debugger",
     "nativeMessaging",
+    "scripting",
     "storage",
     "tabGroups",
     "tabs"
@@ -22,6 +23,10 @@
   "optional_permissions": [
     "identity",
     "identity.email"
+  ],
+  "optional_host_permissions": [
+    "http://*/*",
+    "https://*/*"
   ],
   "background": {
     "service_worker": "background.js"

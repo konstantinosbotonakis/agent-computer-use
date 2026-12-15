@@ -83,7 +83,7 @@ flowchart LR
   M2 -->|JSON lines| S
   S --- H[Native host<br>started by Chrome]
   H -->|native messaging| E[Agent Computer Use extension]
-  E -->|chrome.debugger| T[Agent tabs in the background]
+  E -->|chrome.debugger and chrome.scripting| T[Agent tabs in the background]
 ```
 
 - Chrome starts a native host for each profile whose extension is loaded. Each host listens on its own Unix socket, `hosts/<process id>.sock`, that only your user account can open, and removes it when it stops. On Windows each host listens on its own named pipe, `\\.\pipe\agent-computer-use-<hash>-<process id>`, and leaves an empty marker file, `hosts/<process id>.pipe`, so that agents can find it. It removes the marker when it stops.
@@ -91,6 +91,18 @@ flowchart LR
 - The extension opens agent tabs with `active: false`, puts them in a coloured tab group named after the task, and forwards the agent's DevTools commands to those tabs through `chrome.debugger`.
 - Clicks and key presses go straight to the page as DevTools input events. Pages see real, trusted events, and your pointer stays where it is.
 - The extension detaches the debugger after two quiet minutes, so Chrome's "started debugging this browser" bar shows only while an agent is working. Dismissing that bar stops the agent on that tab: the tab is released, and nothing re-attaches to it until you ask the agent to claim it again with `tab_claim`.
+
+### Site access
+
+Tick **Let agents read pages without the debugging bar** in the extension's popup to give it site access. Chrome asks you first, and clearing the box gives the access back. With it:
+
+- `tab_open`, `snapshot`, `find`, `page_text` and `wait_for` read the page with the extension's own scripts, without the debugger, so they do not bring up Chrome's debugging bar. The tools that act on the page, take screenshots or navigate still use the debugger, since only the debugger reports a dialog the page opens, and the extension detaches it 20 seconds after the agent's last action instead of two minutes. The two minutes still apply while a viewport size or a recording is set, and the debugger stays while a download or a dialog in the tab is not over.
+- The element references of a snapshot last while the debugger is off, until the page navigates.
+- `network_requests` lists only the requests made while the debugger was attached. Console messages from before are replayed when it attaches again.
+- Pages that agents control show an orange edge, a ring where the agent last pointed, and a **Stop the agent** button. The button releases the tab like dismissing the debugging bar does, and the agent then has to ask you before it claims the tab again.
+- When a frame of another extension, such as a password manager's offer to save a login, keeps Chrome from letting the debugger into an agent's tab, the extension removes that frame from the tab and tries again. Set `AGENT_COMPUTER_USE_REMOVE_EXTENSION_FRAMES=0` to turn this off.
+
+The extension uses site access only in tabs that agents opened or that you let them claim. Without it, everything works as before, through the debugger.
 
 ![Agents read pages as an outline and act by reference](store/images/screenshot-2-page-outline.png)
 
@@ -136,6 +148,7 @@ Set these in the `env` of the agent's MCP server entry. They are all optional.
 | `AGENT_COMPUTER_USE_ALLOW_PROFILE_SWITCH` | Set to `0` or `false` to leave out `profile_use` and the `profile` option of `tab_open`, so agents stay where they start, and to make `profiles_list` show only the profile they are in. See [Security](#security). |
 | `AGENT_COMPUTER_USE_ALLOW_UPLOAD` | Set to `0` or `false` to leave out `upload_file`. See [Security](#security). |
 | `AGENT_COMPUTER_USE_SITES` | The sites agents may use, separated by commas, such as `example.com, shop.test`. A site includes its subdomains. Tools refuse other addresses, and a tab that ends up elsewhere, except `navigate`, which can lead it back. `data:` pages are refused too, since they can run any script, and `about:blank` is allowed. Without it, every site is allowed. See [Security](#security). |
+| `AGENT_COMPUTER_USE_REMOVE_EXTENSION_FRAMES` | Set to `0` or `false` to keep the extension from removing other extensions' frames that keep the debugger out of an agent's tab. See [Site access](#site-access). |
 | `AGENT_COMPUTER_USE_HOME` | Where the host, extension, sockets and desktop helper live. Defaults to `~/.agent-computer-use`. Set it when you run `install`, which writes it into the host launcher (Chrome starts the host with no environment of its own), and set it the same way in your agent's MCP server entry, so that they use the same folder. |
 
 ## Tools
@@ -210,6 +223,7 @@ macOS grants Accessibility and Screen Recording to the app that starts the agent
 - Those settings change what one MCP server offers its agent. They do not stop another program running as your user from using the socket.
 - `upload_file` lets an agent put any file your user account can read into a page's file input, so a page that tricks the agent could ask for one. Set `AGENT_COMPUTER_USE_ALLOW_UPLOAD=0` (or `false`) to leave it out.
 - `AGENT_COMPUTER_USE_SITES` keeps an agent's tools to the sites you list. It guards against an agent wandering, or being led, to other sites. It is not a wall: a script that `evaluate` runs in an allowed page can still send requests elsewhere.
+- [Site access](#site-access) lets Chrome run the extension's scripts on any `http:` or `https:` page. The extension runs only its own two files, `page-scripts.js` and `indicator.js`, and only in tabs agents control. Agents can call the functions of `page-scripts.js` by name but cannot send it code. The Stop button acts only on a real click by the user, never on a click a page script makes.
 - The extension forwards only the DevTools commands the tools use (a fixed list in `extension/background.js`), so an agent cannot read cookies, change download settings or add scripts to every page through it. Two options of allowed commands that would do the same (a script to run on every load of a page, and script access to every origin) are refused too. It only opens and navigates to `http:`, `https:` and `data:` addresses, and `about:blank`, and refuses everything else: local files, `chrome:` pages, pages of extensions (this one included), `javascript:` addresses, and addresses that are not whole, since Chrome would read `popup.html` as a page of this extension. It will not attach to a tab that shows such a page, `tab_claim` will not take one, and it lets go of a tab the moment it navigates to one. (`data:` pages are allowed because they cannot use extension features.) A page script that `evaluate` runs can still try to change the address itself. The tab is then released as soon as Chrome reports it, but turn `evaluate` off too if that matters to you.
 - Agents can read and change everything in the tabs they control, including signed-in sessions. Keep that in mind before you point an agent at an account.
 - On macOS, agents can read and operate every app the user can, through the permissions of the app that runs them.
@@ -226,7 +240,7 @@ Nothing is sent to the developer or any server. The extension passes page conten
 - Snapshots cover the main page and same-origin iframes. Cross-origin iframes are listed but not expanded.
 - Chrome does not let extensions debug `chrome://` pages, the Chrome Web Store or other extensions' pages. Agent Computer Use also refuses `file:` pages and its own pages, and anything that is not an `http:`, `https:` or `data:` page or `about:blank`.
 - Chrome slows timers and animations in background tabs.
-- Chrome does not let an extension debug a page while it shows a frame of another extension, such as a password manager's offer to save a login after a sign-in. The tools then say so, and the agent opens the page again in a new tab, which keeps the login.
+- Chrome does not let an extension debug a page while it shows a frame of another extension, such as a password manager's offer to save a login after a sign-in. With [site access](#site-access) the extension removes such frames. Without it, the tools say so, and the agent opens the page again in a new tab, which keeps the login.
 - Mac apps built without accessibility support, such as some games and canvas-drawn apps, show few or no controls in `desktop_snapshot`.
 - Menu commands and shortcuts that act on the current selection only work in the front app. Call `desktop_focus` first.
 - The desktop tools are macOS-only. On Windows and Linux the MCP server offers the browser tools only.

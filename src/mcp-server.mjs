@@ -44,6 +44,7 @@ export async function startMcpServer() {
     claim: claimAllowed,
     evaluate: evaluateAllowed,
     sites: parseSites(process.env.AGENT_COMPUTER_USE_SITES),
+    removeExtensionFrames: toolAllowed("AGENT_COMPUTER_USE_REMOVE_EXTENSION_FRAMES"),
   });
   const server = new McpServer({ name: "agent-computer-use", version });
   const checkUrl = (url) => {
@@ -53,7 +54,8 @@ export async function startMcpServer() {
   function tool(name, description, inputSchema, run) {
     server.registerTool(name, { description, inputSchema }, async (args) => {
       try {
-        const result = await run(args);
+        // Each tool call on a tab is counted, so the debugger is let go of only when none is under way.
+        const result = typeof args?.tabId === "number" ? await browser.during(args.tabId, () => run(args)) : await run(args);
         return typeof result === "string" ? textResult(result) : result;
       } catch (error) {
         return errorResult(error);
