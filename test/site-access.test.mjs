@@ -342,6 +342,13 @@ test("the debugger is let go of only once the last tool call under way on the ta
   assert.equal(broker.operations("tabs.idle").length, 2);
   await assert.rejects(browser.during(5, () => Promise.reject(new Error("failed"))), /failed/);
   assert.equal(broker.operations("tabs.idle").length, 3, "a call that failed counts as ended");
+
+  // The call answers once the extension has the request, before the agent can start the next one.
+  let received = false;
+  const slow = siteAccessBroker(pageAnswers, { "tabs.idle": () => new Promise((resolve) => setTimeout(() => resolve((received = true)), 50)) });
+  const later = new Browser(slow);
+  await later.during(5, () => later.claimTab(5));
+  assert.equal(received, true);
 });
 
 test("references in the extension's world survive the debugger attaching again", async () => {

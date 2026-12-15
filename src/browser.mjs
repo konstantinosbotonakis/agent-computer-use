@@ -449,15 +449,17 @@ export class Browser {
       if (left) this.#calls.set(tabId, left);
       else {
         this.#calls.delete(tabId);
-        this.#idle(tabId);
+        await this.#idle(tabId);
       }
     }
   }
 
-  #idle(tabId) {
+  // The tool call answers only once the extension has the request, so that no request of a later tool
+  // call can reach the extension first and have its time cut short.
+  async #idle(tabId) {
     const state = this.#tabs.get(tabId);
     if (!state?.pageScriptsWithoutDebugger || state.viewport || state.recording) return;
-    this.#broker.request("tabs.idle", { tabId }).catch(() => {});
+    await this.#broker.request("tabs.idle", { tabId }).catch(() => {});
   }
 
   async #worldContext(tabId) {
