@@ -802,9 +802,14 @@ chrome.permissions.onAdded.addListener(() => {
   for (const tabId of tabOwners.keys()) preparePage(tabId);
 });
 
-// Taking site access back takes the marks off the pages agents control too.
+// Taking site access back takes the marks off the pages agents control too. Agents forget the dialogs
+// those pages reported, since no report of their closing counts from then on.
 chrome.permissions.onRemoved.addListener(({ origins = [] }) => {
-  if (origins.length) for (const tabId of tabOwners.keys()) hideIndicator(tabId);
+  if (!origins.length) return;
+  for (const tabId of tabOwners.keys()) {
+    hideIndicator(tabId);
+    notifyOwner(tabId, "tab.dialog", { open: false });
+  }
 });
 
 chrome.windows.onFocusChanged.addListener(async (windowId) => {
@@ -844,8 +849,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     // A dialog that a page an agent controls opened or closed, from reportDialogs. While the debugger
     // is attached, Chrome reports the opening itself, and handle_dialog can answer it. A tab that its
     // window does not show has its dialogs dismissed by Chrome at once, so they hold nothing up.
-    if (message.open === true && (detachTimers.has(sender.tab.id) || !sender.tab.active)) return;
-    notifyOwner(sender.tab.id, "tab.dialog", { open: message.open === true, type: String(message.kind), message: String(message.text).slice(0, 2000) });
+    // Nothing takes the scripts out of a page when the user takes site access back, and then their
+    // reports are ignored.
+    const tabId = sender.tab.id;
+    if (message.open === true && (detachTimers.has(tabId) || !sender.tab.active)) return;
+    const dialog = { open: message.open === true, type: String(message.kind), message: String(message.text).slice(0, 2000) };
+    hasSiteAccess().then((granted) => {
+      if (granted && tabOwners.has(tabId)) notifyOwner(tabId, "tab.dialog", dialog);
+    });
   }
 });
 

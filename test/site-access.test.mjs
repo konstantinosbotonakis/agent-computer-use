@@ -275,12 +275,34 @@ test("with site access, an agent's page reports its dialogs, and the agent hears
   await extension.send("tabs.attach", { tabId });
   report({ open: true, kind: "alert", text: "The debugger reports this one" });
   report({ open: false, kind: "alert", text: "The debugger reports this one" });
+  await settle();
   assert.deepEqual(
     events(extension).filter(([event]) => event === "tab.dialog"),
     [
       ["tab.dialog", { open: true, type: "confirm", message: "Stay signed in?", tabId }],
       ["tab.dialog", { open: false, type: "confirm", message: "Stay signed in?", tabId }],
       ["tab.dialog", { open: false, type: "alert", message: "The debugger reports this one", tabId }],
+    ],
+  );
+});
+
+test("once the user takes site access back, the pages' dialog reports count no more, and agents forget the dialogs reported", async () => {
+  const extension = loadExtension({ windows: [window], siteAccess: true });
+  const tabId = await openTab(extension);
+  await settle();
+  const report = (open) => extension.listeners.popup({ type: "page-dialog", open, kind: "confirm", text: "Stay signed in?" }, { tab: { id: tabId, active: true }, frameId: 0 }, () => {});
+  report(true);
+  await settle();
+  extension.state.siteAccess = false;
+  extension.fire.permissionsRemoved({ permissions: [], origins: ["http://*/*", "https://*/*"] });
+  report(true);
+  report(false);
+  await settle();
+  assert.deepEqual(
+    events(extension).filter(([event]) => event === "tab.dialog"),
+    [
+      ["tab.dialog", { open: true, type: "confirm", message: "Stay signed in?", tabId }],
+      ["tab.dialog", { open: false, tabId }],
     ],
   );
 });
