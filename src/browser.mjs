@@ -264,7 +264,7 @@ export class Browser {
       // A dialog that the page opened while the debugger was off. A closing reported this way ends
       // only such a dialog, since the debugger's own events track the others.
       if (params.open) {
-        state.dialog = { type: params.type, message: params.message, defaultPrompt: "", userOnly: true };
+        state.dialog = this.#dialogFrom(params.url, { type: params.type, message: params.message, defaultPrompt: "", userOnly: true });
         for (const stopWaiting of state.dialogWaits) stopWaiting();
       } else if (state.dialog?.userOnly) {
         state.dialog = null;
@@ -323,7 +323,7 @@ export class Browser {
         break;
       }
       case "Page.javascriptDialogOpening":
-        state.dialog = { type: params.type, message: params.message, defaultPrompt: params.defaultPrompt ?? "" };
+        state.dialog = this.#dialogFrom(params.url, { type: params.type, message: params.message, defaultPrompt: params.defaultPrompt ?? "" });
         this.#navigationEvent(state, { dialog: true });
         for (const stopWaiting of state.dialogWaits) stopWaiting();
         break;
@@ -798,6 +798,13 @@ export class Browser {
   // Whether the tab's page, once known, is on one of the sites agents may use.
   #onSite(state) {
     return state.url === undefined || siteAllowed(state.url, this.#sites);
+  }
+
+  // A dialog as the agent learns of it: without its text when the page that opened it, at url, is not
+  // on one of the sites in AGENT_COMPUTER_USE_SITES.
+  #dialogFrom(url, dialog) {
+    if (siteAllowed(url, this.#sites)) return dialog;
+    return { ...dialog, message: "[left out: the page that opened it is not on one of the sites in AGENT_COMPUTER_USE_SITES]", defaultPrompt: "" };
   }
 
   async snapshot(tabId) {

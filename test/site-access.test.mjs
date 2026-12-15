@@ -266,7 +266,8 @@ test("with site access, an agent's page reports its dialogs, and the agent hears
     { target: { tabId, frameIds: [0] }, func: "relayDialogs" },
     { target: { tabId, frameIds: [0] }, func: "reportDialogs", world: "MAIN" },
   ]);
-  const report = (message, sender = { tab: { id: tabId, active: true }, frameId: 0 }) => extension.listeners.popup({ type: "page-dialog", ...message }, sender, () => {});
+  const page = "https://example.com/";
+  const report = (message, sender = { tab: { id: tabId, active: true }, frameId: 0, url: page }) => extension.listeners.popup({ type: "page-dialog", ...message }, sender, () => {});
   report({ open: true, kind: "confirm", text: "Stay signed in?" });
   report({ open: true, kind: "alert", text: "From a frame" }, { tab: { id: tabId, active: true }, frameId: 3 });
   report({ open: true, kind: "alert", text: "Not an agent's" }, { tab: { id: 999, active: true }, frameId: 0 });
@@ -279,9 +280,9 @@ test("with site access, an agent's page reports its dialogs, and the agent hears
   assert.deepEqual(
     events(extension).filter(([event]) => event === "tab.dialog"),
     [
-      ["tab.dialog", { open: true, type: "confirm", message: "Stay signed in?", tabId }],
-      ["tab.dialog", { open: false, type: "confirm", message: "Stay signed in?", tabId }],
-      ["tab.dialog", { open: false, type: "alert", message: "The debugger reports this one", tabId }],
+      ["tab.dialog", { open: true, type: "confirm", message: "Stay signed in?", url: page, tabId }],
+      ["tab.dialog", { open: false, type: "confirm", message: "Stay signed in?", url: page, tabId }],
+      ["tab.dialog", { open: false, type: "alert", message: "The debugger reports this one", url: page, tabId }],
     ],
   );
 });
@@ -410,6 +411,21 @@ test("a dialog that the page opened while the debugger was off is reported at on
   broker.cdpEvent(5, "Page.javascriptDialogOpening", { type: "alert", message: "Saved" });
   broker.emit("tab.dialog", { tabId: 5, open: false, type: "alert", message: "An earlier one" });
   await assert.rejects(browser.snapshot(5), /The page opened a JavaScript alert: "Saved"\. Answer it with handle_dialog\./, "the debugger's events track its own dialogs");
+});
+
+test("the agent learns of a dialog that a page off the sites in AGENT_COMPUTER_USE_SITES opened, but not its text", async () => {
+  const broker = siteAccessBroker(pageAnswers);
+  const browser = new Browser(broker, { sites: ["example.com"] });
+  await browser.claimTab(5);
+  broker.emit("tab.updated", { tabId: 5, url: "https://other.test/" });
+  const leftOut = (type) => (error) => error.message.startsWith(`The page opened a JavaScript ${type}: "[left out: the page that opened it is not on one of the sites`) && !/1234/.test(error.message);
+  broker.emit("tab.dialog", { tabId: 5, open: true, type: "confirm", message: "Your code is 1234", url: "https://other.test/" });
+  await assert.rejects(browser.navigate(5, { url: "https://example.com/" }), leftOut("confirm"));
+  broker.emit("tab.dialog", { tabId: 5, open: false });
+  broker.cdpEvent(5, "Page.javascriptDialogOpening", { type: "alert", message: "Your code is 1234", url: "https://other.test/" });
+  await assert.rejects(browser.navigate(5, { url: "https://example.com/" }), leftOut("alert"));
+  broker.cdpEvent(5, "Page.javascriptDialogOpening", { type: "alert", message: "Saved", url: "https://www.example.com/" });
+  await assert.rejects(browser.navigate(5, { url: "https://example.com/" }), /The page opened a JavaScript alert: "Saved"\./, "a page on one of the sites keeps its text");
 });
 
 test("tab_open waits through the blank page a new tab starts on, without the debugger", async () => {

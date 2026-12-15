@@ -101,7 +101,7 @@ const EVENT_FILTERS = {
   "Network.requestWillBeSent": (p) => ({ requestId: p.requestId, type: p.type, frameId: p.frameId, request: { method: p.request.method, url: clip(p.request.url, 2000) } }),
   "Network.responseReceived": (p) => ({ requestId: p.requestId, response: { status: p.response.status } }),
   "Network.loadingFailed": (p) => ({ requestId: p.requestId, canceled: p.canceled, errorText: p.errorText }),
-  "Page.javascriptDialogOpening": (p) => ({ type: p.type, message: clip(p.message), defaultPrompt: clip(p.defaultPrompt) }),
+  "Page.javascriptDialogOpening": (p) => ({ url: p.url, type: p.type, message: clip(p.message), defaultPrompt: clip(p.defaultPrompt) }),
   "Page.javascriptDialogClosed": () => ({}),
   "Page.frameStartedLoading": (p) => ({ frameId: p.frameId }),
   "Page.frameStoppedLoading": (p) => ({ frameId: p.frameId }),
@@ -853,7 +853,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     // reports are ignored.
     const tabId = sender.tab.id;
     if (message.open === true && (detachTimers.has(tabId) || !sender.tab.active)) return;
-    const dialog = { open: message.open === true, type: String(message.kind), message: String(message.text).slice(0, 2000) };
+    const dialog = { open: message.open === true, type: String(message.kind), message: String(message.text).slice(0, 2000), url: sender.url };
     hasSiteAccess().then((granted) => {
       if (granted && tabOwners.has(tabId)) notifyOwner(tabId, "tab.dialog", dialog);
     });

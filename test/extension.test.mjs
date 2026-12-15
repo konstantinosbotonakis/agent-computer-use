@@ -702,7 +702,7 @@ test("events Browser uses are cut down to the fields it reads", async () => {
   assert.deepEqual(byMethod["Input.dragIntercepted"], { data: dragData });
   assert.deepEqual(byMethod["Page.downloadWillBegin"], { guid: "g1", url: "https://example.com/report.pdf", suggestedFilename: "report.pdf" });
   assert.deepEqual(byMethod["Page.downloadProgress"], { guid: "g1", totalBytes: 10, receivedBytes: 10, state: "completed" });
-  assert.deepEqual(byMethod["Page.javascriptDialogOpening"], { type: "alert", message: "Hi", defaultPrompt: "" });
+  assert.deepEqual(byMethod["Page.javascriptDialogOpening"], { url: "u", type: "alert", message: "Hi", defaultPrompt: "" });
   assert.deepEqual(byMethod["Page.frameStartedLoading"], { frameId: "F" });
   assert.deepEqual(byMethod["Page.frameStoppedLoading"], { frameId: "F" });
   assert.deepEqual(byMethod["Page.loadEventFired"], {});
