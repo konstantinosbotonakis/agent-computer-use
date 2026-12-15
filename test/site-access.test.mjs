@@ -437,6 +437,23 @@ test("a tab known to be on another site gets no debugger, so none of its frames 
   assert.equal(broker.operations("tabs.attach").length, attaches);
 });
 
+test("where the tab went while a page script ran outweighs the address the extension read before it", async () => {
+  // The page's change handler sends the tab to another site, and Chrome says so before the extension answers.
+  const broker = siteAccessBroker(pageAnswers, {
+    "page.run": ({ args: call }) => {
+      if (call.name === "selectOptions") broker.emit("tab.updated", { tabId: 5, url: "https://other.test/" });
+      return { ran: true, value: pageAnswers(call.name, call.args), url: "https://example.com/" };
+    },
+  });
+  const browser = new Browser(broker, { sites: ["example.com"] });
+  await browser.claimTab(5);
+  await browser.recording(5, { action: "start" });
+  const screenshots = broker.commands("Page.captureScreenshot").length;
+  assert.equal(await browser.selectOption(5, { ref: "e1", values: ["UK"] }), 'Selected "UK" in e1.');
+  assert.equal(broker.commands("Page.captureScreenshot").length, screenshots, "the other site is not recorded");
+  await assert.rejects(browser.snapshot(5), /Tab 5 shows https:\/\/other\.test\/, which is not on one of the sites/);
+});
+
 test("a page found on another site, before Browser heard the tab went there, is neither read nor used", async () => {
   const offSite = { offSite: "https://other.test/landing" };
   const sites = ["example.com"];

@@ -513,6 +513,8 @@ export class Browser {
   // The extension's answer: { ran: true, value, url }, or { ran: false, reason, url, status } when it
   // cannot run page scripts in the tab.
   async #runWithoutDebugger(tabId, name, args, timeoutMs) {
+    const state = this.#state(tabId);
+    const urlBefore = state.url;
     const call = { name, args, sites: this.#sites };
     const reply = await this.#broker.request("page.run", { tabId, name: "runOnSite", args: call, scripts: PAGE_SCRIPTS_DIGEST }, timeoutMs).catch((error) => {
       // An extension older than this MCP server has no page.run.
@@ -520,7 +522,9 @@ export class Browser {
       throw chromeError(error, tabId);
     });
     if (!reply.ran) return reply;
-    this.#state(tabId).url = reply.url;
+    // The extension read the address before the script ran. One heard while it ran, such as where a
+    // navigation the script set off went, is newer.
+    if (state.url === urlBefore) state.url = reply.url;
     this.#refuseOffSite(tabId, reply.value);
     return reply;
   }
