@@ -1,6 +1,6 @@
 {
   "name": "@csltd/agent-computer-use",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Let local coding agents use your real Chrome and Mac apps in the background, through a Chrome extension and the macOS Accessibility API.",
   "type": "module",
   "license": "MIT",
