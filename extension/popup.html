@@ -1,35 +1,134 @@
 <!doctype html>
 <meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
 <title>Agent Computer Use</title>
 <style>
-  body { font: 13px/1.45 system-ui, sans-serif; margin: 0; padding: 14px 16px; width: 300px; color: #1f2328; }
-  h1 { font-size: 14px; margin: 0 0 8px; }
-  p { margin: 6px 0; }
-  ul { margin: 6px 0; padding-left: 18px; }
-  .status-off { color: #b42318; }
-  button { margin-top: 10px; font: inherit; padding: 5px 10px; }
-  footer { margin-top: 12px; padding-top: 8px; border-top: 1px solid #d0d7de; }
-  a { color: #0969da; }
-  form { margin: 10px 0 0; }
-  label { display: block; font-weight: 600; }
-  input { box-sizing: border-box; width: 100%; margin-top: 4px; font: inherit; padding: 4px 6px; }
-  .hint { color: #59636e; font-size: 12px; }
-  .check { font-weight: 400; margin-top: 10px; }
-  .check input { width: auto; margin: 0 6px 0 0; }
+  :root {
+    --bg: #ffffff;
+    --surface: #f6f8fa;
+    --ink: #1f2328;
+    --muted: #59636e;
+    --line: #d8dee4;
+    --accent: #3a63ff;
+    --bad: #cf222e;
+    --mark: #b35c00;
+    --navy: #0a1a3f;
+    --navy-2: #12285e;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #1f2023;
+      --surface: #2a2b2f;
+      --ink: #e8eaed;
+      --muted: #a2a9b1;
+      --line: #3c4043;
+      --accent: #7c9bff;
+      --bad: #f47067;
+      --mark: #f5a742;
+    }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; width: 340px; font: 13px/1.45 Inter, system-ui, sans-serif; color: var(--ink); background: var(--bg); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  button { font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 5px 12px; cursor: pointer; }
+  button:hover { border-color: var(--muted); }
+
+  header { display: flex; align-items: center; gap: 10px; padding: 12px 14px; color: #fff; background: linear-gradient(135deg, var(--navy-2), var(--navy)); }
+  header img { width: 28px; height: 28px; border-radius: 7px; }
+  h1 { flex: 1; margin: 0; font-size: 14px; font-weight: 650; }
+  .state { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: rgb(255 255 255 / 0.12); }
+  .state::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #9aa0a6; }
+  .state.connected::before { background: #4ade80; }
+  .state.connecting::before { background: #fbbf24; }
+  .state.missing::before { background: #ff8a80; }
+
+  .help { margin: 12px 14px 0; padding: 10px 12px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--bad) 35%, var(--line)); background: color-mix(in srgb, var(--bad) 8%, var(--bg)); }
+  .help p { margin: 0; }
+  .command { display: grid; justify-items: start; gap: 6px; margin-top: 8px; }
+  code { justify-self: stretch; padding: 6px 8px; font: 11.5px/1.4 ui-monospace, "IBM Plex Mono", monospace; white-space: nowrap; overflow-x: auto; user-select: all; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
+
+  main { padding: 0 14px; }
+  section { padding: 12px 0; }
+  section + section { border-top: 1px solid var(--line); }
+  h2 { margin: 0; font-size: 12px; font-weight: 600; color: var(--muted); }
+  .heading { display: flex; align-items: center; justify-content: space-between; min-height: 26px; margin-bottom: 6px; }
+  .release { padding: 3px 8px; font-size: 12px; font-weight: 600; color: var(--bad); background: transparent; border-color: transparent; }
+  .release:hover { border-color: transparent; background: color-mix(in srgb, var(--bad) 10%, transparent); }
+  .empty { margin: 0; color: var(--muted); }
+
+  .tabs { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+  .tab { display: grid; grid-template-columns: 1fr auto; width: 100%; padding: 7px 10px; text-align: left; border-radius: 8px; }
+  .tab:hover { border-color: var(--accent); }
+  .tab-title, .tab-site { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .tab-title { font-weight: 500; }
+  .tab-site { grid-column: 1; font-size: 12px; color: var(--muted); }
+  .tab-mark { grid-column: 2; grid-row: 1 / span 2; align-self: center; margin-left: 8px; padding: 2px 8px; font-size: 11px; font-weight: 600; border-radius: 999px; color: var(--mark); background: color-mix(in srgb, var(--mark) 14%, transparent); }
+
+  .field { display: block; font-weight: 600; }
+  .row { display: flex; gap: 6px; margin-top: 6px; }
+  input[type="text"] { flex: 1; min-width: 0; padding: 6px 8px; font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
+  input[type="text"]:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent); }
+  .hint { margin: 4px 0 0; font-size: 12px; color: var(--muted); }
+  .error { margin: 6px 0 0; font-size: 12px; color: var(--bad); }
+
+  .switch { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; margin-top: 14px; cursor: pointer; }
+  .switch .field, .switch .hint { grid-column: 1; margin: 0; }
+  .switch input { grid-column: 2; grid-row: 1 / span 2; position: relative; width: 34px; height: 20px; margin: 0; appearance: none; cursor: pointer; border-radius: 999px; background: var(--line); transition: background 0.15s; }
+  .switch input::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgb(0 0 0 / 0.3); transition: transform 0.15s; }
+  .switch input:checked { background: var(--accent); }
+  .switch input:checked::after { transform: translateX(14px); }
+
+  footer { display: flex; justify-content: space-between; padding: 10px 14px; font-size: 12px; color: var(--muted); border-top: 1px solid var(--line); }
 </style>
-<h1>Agent Computer Use</h1>
-<p id="host"></p>
-<p id="summary"></p>
-<ul id="tabs"></ul>
-<button id="release" hidden>Release all agent tabs</button>
-<form id="name">
-  <label for="label">Name this profile</label>
-  <input id="label" maxlength="60" placeholder="For example Work" autocomplete="off">
-  <p class="hint">Agents see this name when they choose between your Chrome profiles. <button id="save">Save</button></p>
-</form>
-<label class="check"><input type="checkbox" id="site-access">Let agents read pages without the debugging bar</label>
-<p class="hint">Gives the extension access to the sites agents open. Agents then read pages without Chrome's debugger, so its "started debugging" bar shows only while they act on a page. Their pages show a Stop button, and frames of other extensions that keep the debugger out are removed.</p>
-<label class="check"><input type="checkbox" id="share-email">Show agents this profile's account email</label>
-<p class="hint">Off unless you turn it on. Agents can then tell your profiles apart by account, and the email can reach the AI provider your agent uses.</p>
-<footer><a href="https://github.com/konstantinosbotonakis/agent-computer-use#readme" target="_blank" rel="noopener">Setup and documentation</a></footer>
+<header>
+  <img src="icons/icon-32.png" alt="">
+  <h1>Agent Computer Use</h1>
+  <span id="state" class="state" role="status"></span>
+</header>
+<div id="host" class="help" hidden>
+  <p id="host-message"></p>
+  <div class="command">
+    <code id="command">npx @csltd/agent-computer-use install</code>
+    <button id="copy" type="button">Copy</button>
+  </div>
+</div>
+<main>
+  <section>
+    <div class="heading">
+      <h2>Agent tabs</h2>
+      <button id="release" class="release" type="button" hidden>Release all</button>
+    </div>
+    <p id="summary" class="empty">No tabs are controlled by agents.</p>
+    <ul id="tabs" class="tabs"></ul>
+  </section>
+  <section>
+    <form id="name">
+      <label class="field" for="label">Name this profile</label>
+      <div class="row">
+        <input id="label" type="text" maxlength="60" placeholder="For example Work" autocomplete="off">
+        <button id="save" type="submit">Save</button>
+      </div>
+      <p class="hint">Agents see this name when they choose between your Chrome profiles.</p>
+    </form>
+    <label class="switch">
+      <span class="field">Let agents read pages without the debugging bar</span>
+      <span class="hint">Gives the extension access to the sites agents open. Chrome's debugging bar then shows only while an agent acts on a page, and agents' pages show a Stop button.</span>
+      <input id="site-access" type="checkbox" role="switch">
+    </label>
+    <p id="site-access-error" class="error" role="alert" hidden></p>
+    <label class="switch">
+      <span class="field">Show agents this profile's account email</span>
+      <span class="hint">Lets agents tell your profiles apart by account. The email can reach the AI provider your agent uses.</span>
+      <input id="share-email" type="checkbox" role="switch">
+    </label>
+    <p id="share-email-error" class="error" role="alert" hidden></p>
+  </section>
+</main>
+<footer>
+  <a href="https://github.com/konstantinosbotonakis/agent-computer-use#readme" target="_blank" rel="noopener">Setup and documentation</a>
+  <span id="version"></span>
+</footer>
 <script src="popup.js"></script>
