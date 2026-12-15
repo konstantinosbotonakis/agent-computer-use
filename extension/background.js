@@ -399,7 +399,7 @@ async function closeTab(agent, { tabId }) {
 // belong to its state, not the new owner's, even if the debugger stayed attached in between.
 async function attachTab(agent, { tabId, removeExtensionFrames = false }) {
   requireOwnedTab(agent, tabId);
-  const attached = await ensureAttached(tabId, { removeExtensionFrames });
+  const attached = await ensureAttached(tabId, { removeFramesFor: removeExtensionFrames ? agent : undefined });
   requireOwnedTab(agent, tabId);
   scheduleIdleDetach(tabId);
   const fresh = attached || freshFor.get(tabId) !== agent;
@@ -407,14 +407,16 @@ async function attachTab(agent, { tabId, removeExtensionFrames = false }) {
   return { fresh };
 }
 
-async function ensureAttached(tabId, { removeExtensionFrames = false } = {}) {
+// removeFramesFor is the agent that may have other extensions' frames removed from the tab, while
+// it still controls the tab.
+async function ensureAttached(tabId, { removeFramesFor } = {}) {
   if (detachTimers.has(tabId)) return false;
   if (!pendingAttaches.has(tabId)) {
     // Not an extension's page, not the browser's own: the debugger would let an agent into those.
     const attach = chrome.tabs
       .get(tabId)
       .then(requireControllable)
-      .then(() => attachDebugger(tabId, removeExtensionFrames))
+      .then(() => attachDebugger(tabId, removeFramesFor))
       .then(() => {
         // The agent can let go of the tab while the attach is under way. Do not keep the debugger
         // (and Chrome's debugging bar) on a tab nobody uses.
@@ -436,18 +438,19 @@ async function ensureAttached(tabId, { removeExtensionFrames = false } = {}) {
 // Chrome refuses the debugger on a page that shows a frame of another extension, such as a password
 // manager's offer to save a login. With site access, and unless the agent turned it off, those frames
 // are removed and the debugger tried again.
-async function attachDebugger(tabId, removeExtensionFrames) {
+async function attachDebugger(tabId, removeFramesFor) {
   try {
     await chrome.debugger.attach({ tabId }, DEBUGGER_PROTOCOL_VERSION);
   } catch (error) {
-    if (!removeExtensionFrames || !/different extension/.test(error.message) || !(await clearExtensionFrames(tabId))) throw error;
+    if (removeFramesFor === undefined || !/different extension/.test(error.message) || !(await clearExtensionFrames(tabId, removeFramesFor))) throw error;
     await chrome.debugger.attach({ tabId }, DEBUGGER_PROTOCOL_VERSION);
   }
 }
 
-// Returns how many frames were removed.
-async function clearExtensionFrames(tabId) {
-  if (!(await hasSiteAccess())) return 0;
+// Returns how many frames were removed. The agent can have let go of the tab while the attach was
+// under way, and then the tab is the user's again.
+async function clearExtensionFrames(tabId, agent) {
+  if (!(await hasSiteAccess()) || tabOwners.get(tabId) !== agent) return 0;
   const results = await chrome.scripting
     .executeScript({ target: { tabId, allFrames: true }, func: removeFramesOfOtherExtensions, args: [chrome.runtime.id] })
     .catch(() => []);
@@ -533,12 +536,17 @@ async function runPageScript(agent, { tabId, name, args = {}, scripts }) {
   if (!(await hasSiteAccess())) return unavailable("site access");
   if (!/^https?:/.test(tab.url ?? "")) return unavailable("page");
   const target = { tabId, frameIds: [0] };
-  const run = async () => (await chrome.scripting.executeScript({ target, func: callPageFunction, args: [name, args] }))[0]?.result;
+  // The agent can lose the tab while the checks above wait, and nothing may run in it then.
+  const execute = (injection) => {
+    requireOwnedTab(agent, tabId);
+    return chrome.scripting.executeScript({ target, ...injection });
+  };
+  const run = async () => (await execute({ func: callPageFunction, args: [name, args] }))[0]?.result;
   let result;
   try {
     result = await run();
     if (result?.missing) {
-      await chrome.scripting.executeScript({ target, files: ["page-scripts.js"] });
+      await execute({ files: ["page-scripts.js"] });
       result = await run();
     }
   } catch (error) {

@@ -58,6 +58,30 @@ test("the first page function puts page-scripts.js in the top frame, and later o
   assert.match((await run(2)).error, /not controlled by this agent/);
 });
 
+test("nothing runs in a tab that the agent lets go of while the extension gets ready to run a page function", async () => {
+  const extension = loadExtension({ windows: [window], siteAccess: true });
+  const tabId = await openTab(extension);
+  await settle();
+  const before = scriptsRun(extension).length;
+  const running = extension.send("page.run", { tabId, name: "describePage", args: {}, scripts: PAGE_SCRIPTS_DIGEST });
+  extension.listeners.popup({ type: "release-all" }, {}, () => {});
+  assert.match((await running).error, /not controlled by this agent/);
+  assert.equal(scriptsRun(extension).length, before);
+});
+
+test("no frame is removed from a tab that the agent let go of while the debugger was being attached", async () => {
+  const extension = loadExtension({ windows: [window], siteAccess: true, holdAttach: true });
+  const tabId = await openTab(extension);
+  extension.state.attachErrors.push(BLOCKED);
+  extension.state.framesRemoved = [1];
+  const attaching = extension.send("tabs.attach", { tabId, removeExtensionFrames: true });
+  await settle();
+  extension.listeners.popup({ type: "release-all" }, {}, () => {});
+  extension.releaseAttach();
+  assert.match((await attaching).error, /different extension|not controlled/);
+  assert.equal(scriptsRun(extension).filter((options) => options.func === "removeFramesOfOtherExtensions").length, 0);
+});
+
 test("after a tool call the debugger goes in 20 seconds, unless a download or a dialog holds it, and a command brings back the two minutes", async () => {
   const extension = loadExtension({ windows: [window] });
   const tabId = await openTab(extension);
