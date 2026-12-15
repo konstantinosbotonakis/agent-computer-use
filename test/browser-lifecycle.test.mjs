@@ -298,8 +298,8 @@ test("what Browser tells the agent names tab_claim only when that tool is on", a
 
 test("the note on a cut snapshot names evaluate only when that tool is on", async () => {
   for (const [evaluate, note] of [
-    [true, "[Snapshot truncated at 40000 characters. Scroll or use evaluate to read the rest.]"],
-    [false, "[Snapshot truncated at 40000 characters. Scroll to read the rest.]"],
+    [true, "[Snapshot truncated at 40000 characters. Use find to look for an element, page_text or evaluate to read the rest, or scroll.]"],
+    [false, "[Snapshot truncated at 40000 characters. Use find to look for an element, page_text to read the rest, or scroll.]"],
   ]) {
     const { browser, control } = pageBroker({ evaluate });
     await browser.claimTab(5);

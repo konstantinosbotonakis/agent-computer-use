@@ -41,6 +41,10 @@ const ALLOWED_CDP_METHODS = new Set([
   "Input.dispatchMouseEvent",
   "Input.dispatchKeyEvent",
   "Input.insertText",
+  "Input.setInterceptDrags",
+  "Input.dispatchDragEvent",
+  "Emulation.setDeviceMetricsOverride",
+  "Emulation.clearDeviceMetricsOverride",
 ]);
 // Parameters of the allowed commands that give an agent more than the tools need: running a script
 // on every load of a page, and giving a script world access to every origin. (The second name is
@@ -54,6 +58,22 @@ const FORBIDDEN_PARAMETERS = {
 // headers, post data, script stacks), which would only cross to the host and the agent for nothing.
 // Text is clipped to bound what one event can carry.
 const clip = (text, length = 10_000) => (typeof text === "string" && text.length > length ? text.slice(0, length) : text);
+// What Chrome hands over when it lets the debugger finish an HTML drag, which the drop sends back
+// whole. One message to Chrome can carry at most a megabyte, so a drag that holds more (a big
+// text/html copy of a selection, say) keeps the formats that fit in this many bytes, and a page
+// cannot send more than that this way.
+const DRAG_DATA_LIMIT = 800_000;
+function fitDragData(data) {
+  const items = [];
+  let size = 0;
+  for (const item of data.items ?? []) {
+    const itemSize = new TextEncoder().encode(JSON.stringify(item)).length;
+    if (size + itemSize > DRAG_DATA_LIMIT) continue;
+    items.push(item);
+    size += itemSize;
+  }
+  return { ...data, items };
+}
 const EVENT_FILTERS = {
   "Runtime.consoleAPICalled": (p) => ({
     type: p.type,
@@ -69,17 +89,22 @@ const EVENT_FILTERS = {
     },
   }),
   "Runtime.executionContextsCleared": () => ({}),
+  // Which script context is a frame's own, so that evaluate runs only in the page it checked.
+  "Runtime.executionContextCreated": (p) => ({ context: { id: p.context?.id, auxData: { frameId: p.context?.auxData?.frameId, isDefault: p.context?.auxData?.isDefault } } }),
   "Log.entryAdded": (p) => ({ entry: { level: p.entry.level, text: clip(p.entry.text), url: p.entry.url } }),
-  "Network.requestWillBeSent": (p) => ({ requestId: p.requestId, type: p.type, request: { method: p.request.method, url: clip(p.request.url, 2000) } }),
+  "Network.requestWillBeSent": (p) => ({ requestId: p.requestId, type: p.type, frameId: p.frameId, request: { method: p.request.method, url: clip(p.request.url, 2000) } }),
   "Network.responseReceived": (p) => ({ requestId: p.requestId, response: { status: p.response.status } }),
   "Network.loadingFailed": (p) => ({ requestId: p.requestId, canceled: p.canceled, errorText: p.errorText }),
   "Page.javascriptDialogOpening": (p) => ({ type: p.type, message: clip(p.message), defaultPrompt: clip(p.defaultPrompt) }),
   "Page.javascriptDialogClosed": () => ({}),
   "Page.frameStartedLoading": (p) => ({ frameId: p.frameId }),
   "Page.frameStoppedLoading": (p) => ({ frameId: p.frameId }),
-  "Page.frameNavigated": (p) => ({ frame: { id: p.frame.id, parentId: p.frame.parentId, loaderId: p.frame.loaderId }, type: p.type }),
+  "Page.frameNavigated": (p) => ({ frame: { id: p.frame.id, parentId: p.frame.parentId, loaderId: p.frame.loaderId, url: clip(p.frame.url, 2000) }, type: p.type }),
   "Page.loadEventFired": () => ({}),
-  "Page.navigatedWithinDocument": (p) => ({ frameId: p.frameId }),
+  "Page.navigatedWithinDocument": (p) => ({ frameId: p.frameId, url: clip(p.url, 2000) }),
+  "Input.dragIntercepted": (p) => ({ data: fitDragData(p.data ?? {}) }),
+  "Page.downloadWillBegin": (p) => ({ guid: p.guid, url: clip(p.url, 2000), suggestedFilename: clip(p.suggestedFilename, 500) }),
+  "Page.downloadProgress": (p) => ({ guid: p.guid, totalBytes: p.totalBytes, receivedBytes: p.receivedBytes, state: p.state }),
 };
 // The addresses an agent can open, and navigate to: web pages, and data: pages, which have no access
 // to extension APIs, and exactly about:blank. Everything else is refused, including local files, the

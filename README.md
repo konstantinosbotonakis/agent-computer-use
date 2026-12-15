@@ -134,6 +134,8 @@ Set these in the `env` of the agent's MCP server entry. They are all optional.
 | `AGENT_COMPUTER_USE_ALLOW_CLAIM` | Set to `0` or `false` to leave out `tab_claim`. See [Security](#security). |
 | `AGENT_COMPUTER_USE_ALLOW_EVALUATE` | Set to `0` or `false` to leave out `evaluate`. See [Security](#security). |
 | `AGENT_COMPUTER_USE_ALLOW_PROFILE_SWITCH` | Set to `0` or `false` to leave out `profile_use` and the `profile` option of `tab_open`, so agents stay where they start, and to make `profiles_list` show only the profile they are in. See [Security](#security). |
+| `AGENT_COMPUTER_USE_ALLOW_UPLOAD` | Set to `0` or `false` to leave out `upload_file`. See [Security](#security). |
+| `AGENT_COMPUTER_USE_SITES` | The sites agents may use, separated by commas, such as `example.com, shop.test`. A site includes its subdomains. Tools refuse other addresses, and a tab that ends up elsewhere, except `navigate`, which can lead it back. `data:` pages are refused too, since they can run any script, and `about:blank` is allowed. Without it, every site is allowed. See [Security](#security). |
 | `AGENT_COMPUTER_USE_HOME` | Where the host, extension, sockets and desktop helper live. Defaults to `~/.agent-computer-use`. Set it when you run `install`, which writes it into the host launcher (Chrome starts the host with no environment of its own), and set it the same way in your agent's MCP server entry, so that they use the same folder. |
 
 ## Tools
@@ -148,15 +150,23 @@ Set these in the `env` of the agent's MCP server entry. They are all optional.
 | `tab_close` | Closes a tab the agent controls |
 | `navigate` | Loads a URL, or goes back, forward or reloads, and waits for the page |
 | `snapshot` | Returns the page as an outline of headings, text, links and controls, with `[ref=eN]` references |
+| `find` | Finds elements by role, name or both, with their references, without reading the whole page |
+| `page_text` | Returns the text the page, or one part of it, shows, one block per line |
 | `click`, `hover` | Clicks or hovers an element by reference |
+| `drag` | Drags one element onto another, for sortable lists, boards and drop zones |
 | `type`, `press_key` | Types into a field, optionally replacing its value or pressing Enter; presses keys and shortcuts |
 | `select_option` | Chooses options in a `<select>` |
+| `upload_file` | Puts local files in a file input, as the file picker would |
 | `scroll` | Scrolls an element into view or the page by screens |
-| `screenshot` | Captures the viewport or the whole page, in PNG or JPEG |
+| `screenshot` | Captures the viewport, the whole page or one element, in PNG or JPEG |
+| `viewport` | Lays out a tab's page at another size, such as a phone's, without changing your window |
+| `recording` | Records a tab's actions as an animated PNG, for demos and bug reports |
 | `evaluate` | Runs JavaScript in the page and returns the result |
 | `console_messages`, `network_requests` | Console output, errors and requests since the agent attached |
+| `downloads` | Lists the downloads that pages in the agent's tab started, and where the files were saved |
 | `wait_for` | Waits for text to appear or disappear, or for a number of seconds |
 | `handle_dialog` | Accepts or dismisses alert, confirm and prompt dialogs, and a page's "Leave site?" question |
+| `ask_user` | Asks you a question in the agent app and waits for your answer, when the app supports MCP questions (elicitation) |
 
 Snapshots and element lookups run in an isolated script world, so the page's own scripts cannot see or change them. Snapshots leave out text nobody can see (fully transparent, without size, or above or left of the page) and put page text in quotes with backslashes and quotes escaped, so a page cannot slip in lines that look like controls. That makes hidden instructions harder to plant. It does not stop a page from saying something misleading in plain sight, so treat everything a page says as untrusted.
 
@@ -198,6 +208,8 @@ macOS grants Accessibility and Screen Recording to the app that starts the agent
 - `AGENT_COMPUTER_USE_ALLOW_EVALUATE=0` (or `false`) leaves out the `evaluate` tool, so agents cannot run their own JavaScript in the pages of sites you are signed in to, where it could read or change your accounts. `tab_open` and `navigate` then also refuse `javascript:` addresses.
 - Agents can move between the profiles that have the extension, with `profile_use`, so pointing an agent at one profile with `AGENT_COMPUTER_USE_PROFILE` only sets where it starts. Set `AGENT_COMPUTER_USE_ALLOW_PROFILE_SWITCH=0` (or `false`) to leave out `profile_use` and the `profile` option of `tab_open`, and the agent stays where you put it. `profiles_list` then shows only that profile, so the agent does not learn about the others.
 - Those settings change what one MCP server offers its agent. They do not stop another program running as your user from using the socket.
+- `upload_file` lets an agent put any file your user account can read into a page's file input, so a page that tricks the agent could ask for one. Set `AGENT_COMPUTER_USE_ALLOW_UPLOAD=0` (or `false`) to leave it out.
+- `AGENT_COMPUTER_USE_SITES` keeps an agent's tools to the sites you list. It guards against an agent wandering, or being led, to other sites. It is not a wall: a script that `evaluate` runs in an allowed page can still send requests elsewhere.
 - The extension forwards only the DevTools commands the tools use (a fixed list in `extension/background.js`), so an agent cannot read cookies, change download settings or add scripts to every page through it. Two options of allowed commands that would do the same (a script to run on every load of a page, and script access to every origin) are refused too. It only opens and navigates to `http:`, `https:` and `data:` addresses, and `about:blank`, and refuses everything else: local files, `chrome:` pages, pages of extensions (this one included), `javascript:` addresses, and addresses that are not whole, since Chrome would read `popup.html` as a page of this extension. It will not attach to a tab that shows such a page, `tab_claim` will not take one, and it lets go of a tab the moment it navigates to one. (`data:` pages are allowed because they cannot use extension features.) A page script that `evaluate` runs can still try to change the address itself. The tab is then released as soon as Chrome reports it, but turn `evaluate` off too if that matters to you.
 - Agents can read and change everything in the tabs they control, including signed-in sessions. Keep that in mind before you point an agent at an account.
 - On macOS, agents can read and operate every app the user can, through the permissions of the app that runs them.

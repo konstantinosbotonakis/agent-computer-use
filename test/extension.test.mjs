@@ -644,7 +644,7 @@ const cdpEvents = (extension) => extension.hostMessages.filter((message) => mess
 test("events Browser does not use are dropped before they reach the host", async () => {
   const extension = loadExtension({ windows: [normalWindow(1)] });
   const tabId = await attachedTab(extension);
-  for (const method of ["Network.dataReceived", "Network.loadingFinished", "Network.requestWillBeSentExtraInfo", "Network.responseReceivedExtraInfo", "Page.lifecycleEvent", "Page.frameResized", "Page.frameAttached", "Runtime.executionContextCreated", "Runtime.executionContextDestroyed", "Page.domContentEventFired", "Log.somethingNew"]) {
+  for (const method of ["Network.dataReceived", "Network.loadingFinished", "Network.requestWillBeSentExtraInfo", "Network.responseReceivedExtraInfo", "Page.lifecycleEvent", "Page.frameResized", "Page.frameAttached", "Runtime.executionContextDestroyed", "Page.domContentEventFired", "Log.somethingNew"]) {
     extension.fire.event(tabId, method, { big: "x".repeat(1000) });
   }
   assert.deepEqual(cdpEvents(extension), []);
@@ -657,6 +657,7 @@ test("events Browser uses are cut down to the fields it reads", async () => {
   extension.fire.event(tabId, "Network.requestWillBeSent", {
     requestId: "r1",
     type: "XHR",
+    frameId: "F",
     loaderId: "l",
     request: { method: "POST", url: "https://example.com/api", headers, postData: "p".repeat(100_000) },
     initiator: { type: "script", stack: { callFrames: Array.from({ length: 100 }, () => ({ url: "u", functionName: "f" })) } },
@@ -680,9 +681,14 @@ test("events Browser uses are cut down to the fields it reads", async () => {
   extension.fire.event(tabId, "Page.javascriptDialogClosed", { result: true, userInput: "" });
   extension.fire.event(tabId, "Runtime.exceptionThrown", { timestamp: 1, exceptionDetails: { exceptionId: 1, text: "Uncaught", lineNumber: 4, columnNumber: 2, url: "https://example.com/app.js", scriptId: "1", stackTrace: { callFrames: [] }, exception: { type: "object", description: "Error: bad\n  at x", objectId: "e" } } });
   extension.fire.event(tabId, "Runtime.executionContextsCleared", {});
+  extension.fire.event(tabId, "Runtime.executionContextCreated", { context: { id: 4, origin: "https://example.com", name: "", uniqueId: "u", auxData: { isDefault: true, type: "default", frameId: "F" } } });
+  const dragData = { items: [{ mimeType: "text/plain", data: "card 1" }], dragOperationsMask: 1 };
+  extension.fire.event(tabId, "Input.dragIntercepted", { data: dragData });
+  extension.fire.event(tabId, "Page.downloadWillBegin", { frameId: "F", guid: "g1", url: "https://example.com/report.pdf", suggestedFilename: "report.pdf" });
+  extension.fire.event(tabId, "Page.downloadProgress", { guid: "g1", totalBytes: 10, receivedBytes: 10, state: "completed" });
 
   const byMethod = Object.fromEntries(cdpEvents(extension).map(({ method, params }) => [method, params]));
-  assert.deepEqual(byMethod["Network.requestWillBeSent"], { requestId: "r1", type: "XHR", request: { method: "POST", url: "https://example.com/api" } });
+  assert.deepEqual(byMethod["Network.requestWillBeSent"], { requestId: "r1", type: "XHR", frameId: "F", request: { method: "POST", url: "https://example.com/api" } });
   assert.deepEqual(byMethod["Network.responseReceived"], { requestId: "r1", response: { status: 204 } });
   assert.deepEqual(byMethod["Network.loadingFailed"], { requestId: "r2", canceled: false, errorText: "net::ERR_FAILED" });
   assert.deepEqual(byMethod["Runtime.consoleAPICalled"], {
@@ -691,8 +697,11 @@ test("events Browser uses are cut down to the fields it reads", async () => {
     stackTrace: { callFrames: [{ url: "https://example.com/app.js", lineNumber: 9 }] },
   });
   assert.deepEqual(byMethod["Log.entryAdded"], { entry: { level: "error", text: "boom", url: "https://example.com/x" } });
-  assert.deepEqual(byMethod["Page.frameNavigated"], { frame: { id: "F", loaderId: "L" }, type: "Navigation" });
-  assert.deepEqual(byMethod["Page.navigatedWithinDocument"], { frameId: "F" });
+  assert.deepEqual(byMethod["Page.frameNavigated"], { frame: { id: "F", loaderId: "L", url: "https://example.com" }, type: "Navigation" });
+  assert.deepEqual(byMethod["Page.navigatedWithinDocument"], { frameId: "F", url: "https://example.com/#x" });
+  assert.deepEqual(byMethod["Input.dragIntercepted"], { data: dragData });
+  assert.deepEqual(byMethod["Page.downloadWillBegin"], { guid: "g1", url: "https://example.com/report.pdf", suggestedFilename: "report.pdf" });
+  assert.deepEqual(byMethod["Page.downloadProgress"], { guid: "g1", totalBytes: 10, receivedBytes: 10, state: "completed" });
   assert.deepEqual(byMethod["Page.javascriptDialogOpening"], { type: "alert", message: "Hi", defaultPrompt: "" });
   assert.deepEqual(byMethod["Page.frameStartedLoading"], { frameId: "F" });
   assert.deepEqual(byMethod["Page.frameStoppedLoading"], { frameId: "F" });
@@ -700,7 +709,16 @@ test("events Browser uses are cut down to the fields it reads", async () => {
   assert.deepEqual(byMethod["Page.javascriptDialogClosed"], {});
   assert.deepEqual(byMethod["Runtime.exceptionThrown"], { exceptionDetails: { text: "Uncaught", lineNumber: 4, url: "https://example.com/app.js", exception: { description: "Error: bad\n  at x" } } });
   assert.deepEqual(byMethod["Runtime.executionContextsCleared"], {});
+  assert.deepEqual(byMethod["Runtime.executionContextCreated"], { context: { id: 4, auxData: { frameId: "F", isDefault: true } } });
   assert.ok(JSON.stringify(cdpEvents(extension)).length < 3000, "the 100 KB of post data and the headers did not travel");
+});
+
+test("a drag that holds more than one message to Chrome can carry keeps the formats that fit", async () => {
+  const extension = loadExtension({ windows: [normalWindow(1)] });
+  const tabId = await attachedTab(extension);
+  const plain = { mimeType: "text/plain", data: "card-7" };
+  extension.fire.event(tabId, "Input.dragIntercepted", { data: { items: [{ mimeType: "text/html", data: "é".repeat(500_000) }, plain], dragOperationsMask: 1 } });
+  assert.deepEqual(cdpEvents(extension).at(-1).params, { data: { items: [plain], dragOperationsMask: 1 } }, "500,000 characters of é are a megabyte");
 });
 
 test("a very long console message or address is clipped before it travels", async () => {

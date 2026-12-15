@@ -3,12 +3,14 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { BrokerClient } from "./broker-client.mjs";
-import { Browser, defaultGroupColor, GROUP_COLORS } from "./browser.mjs";
+import { Browser, defaultGroupColor, GROUP_COLORS, parseSites } from "./browser.mjs";
 import { Desktop } from "./desktop.mjs";
 import { describeHost, hostTitle } from "./hosts.mjs";
 
 const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 const DEFAULT_GROUP = process.env.AGENT_COMPUTER_USE_GROUP ?? "🤖 Agent task";
+// How long ask_user waits for the user to answer.
+const QUESTION_TIMEOUT_MS = 10 * 60 * 1000;
 
 const tabId = z.number().int().describe("Tab id returned by tab_open or tabs_list.");
 const ref = z.string().describe('Element reference from the latest snapshot, for example "e12".');
@@ -37,7 +39,12 @@ export async function startMcpServer() {
   const evaluateAllowed = toolAllowed("AGENT_COMPUTER_USE_ALLOW_EVALUATE");
   const claimAllowed = toolAllowed("AGENT_COMPUTER_USE_ALLOW_CLAIM");
   const profileSwitchAllowed = toolAllowed("AGENT_COMPUTER_USE_ALLOW_PROFILE_SWITCH");
-  const browser = new Browser(new BrokerClient({ switching: profileSwitchAllowed }), { claim: claimAllowed, evaluate: evaluateAllowed });
+  const uploadAllowed = toolAllowed("AGENT_COMPUTER_USE_ALLOW_UPLOAD");
+  const browser = new Browser(new BrokerClient({ switching: profileSwitchAllowed }), {
+    claim: claimAllowed,
+    evaluate: evaluateAllowed,
+    sites: parseSites(process.env.AGENT_COMPUTER_USE_SITES),
+  });
   const server = new McpServer({ name: "agent-computer-use", version });
   const checkUrl = (url) => {
     if (url && !evaluateAllowed && isScriptUrl(url)) throw new Error("javascript: addresses are not allowed here, because evaluate is turned off.");
@@ -147,9 +154,30 @@ export async function startMcpServer() {
 
   tool(
     "snapshot",
-    "Read the page as an outline of headings, text, links and controls. Controls carry [ref=eN] references for click, type, hover and select_option. Take a new snapshot after the page changes, because references from an older snapshot go stale.",
+    "Read the page as an outline of headings, text, links and controls. Controls carry [ref=eN] references for click, type, hover, select_option and the other tools. Take a new snapshot after the page changes, because references from an older snapshot go stale. To look for one element, find is shorter.",
     { tabId },
     ({ tabId }) => browser.snapshot(tabId),
+  );
+
+  tool(
+    "find",
+    "Find elements by role, by name, or both, and get their [ref=eN] references, without reading the whole page. The name is what a snapshot shows: a control's label, placeholder or text, matched as part of it and regardless of case. Containers such as a dialog or a list go by the name the page gave them (aria-label). Controls get the references a snapshot gives them, so a snapshot's references keep working, and other matches get new ones, for page_text and screenshot.",
+    {
+      tabId,
+      role: z.string().optional().describe('Role as a snapshot shows it, for example "button", "link", "textbox", "checkbox", "combobox", "heading" or "dialog".'),
+      name: z.string().optional().describe('Part of the name, for example "save" or "email".'),
+    },
+    ({ tabId, role, name }) => {
+      if (!role?.trim() && !name?.trim()) throw new Error("Give role, name or both.");
+      return browser.find(tabId, { role, name });
+    },
+  );
+
+  tool(
+    "page_text",
+    "Read the text the page shows, one block per line, without the outline's roles and references. Hidden text is left out. Pass a ref from the latest snapshot or find to read only that part of the page. The references stay valid.",
+    { tabId, ref: ref.optional() },
+    ({ tabId, ref }) => browser.pageText(tabId, { ref }),
   );
 
   tool(
@@ -166,6 +194,13 @@ export async function startMcpServer() {
 
   tool("hover", "Move the agent's pointer over an element, for menus and tooltips.", { tabId, ref }, ({ tabId, ref }) =>
     browser.hover(tabId, { ref }),
+  );
+
+  tool(
+    "drag",
+    "Drag one element onto another, for sortable lists, boards, sliders and drop zones. Both must fit in view together. The user's pointer does not move.",
+    { tabId, from: ref.describe("Element to drag, from the latest snapshot or find."), to: ref.describe("Element to drop it on.") },
+    ({ tabId, from, to }) => browser.drag(tabId, { from, to }),
   );
 
   tool(
@@ -195,6 +230,19 @@ export async function startMcpServer() {
     ({ tabId, ref, values }) => browser.selectOption(tabId, { ref, values }),
   );
 
+  if (uploadAllowed) {
+    tool(
+      "upload_file",
+      "Put local files in a file input, as if the user had chosen them in the file picker, which agents cannot use. ref can be the input, its label, or an element that contains it. Leave it out when the page has one file input.",
+      {
+        tabId,
+        ref: ref.optional(),
+        paths: z.array(z.string()).min(1).describe("Absolute paths of the files."),
+      },
+      ({ tabId, ref, paths }) => browser.uploadFile(tabId, { ref, paths }),
+    );
+  }
+
   tool(
     "scroll",
     "Scroll an element into view, or scroll the page by a number of screens (negative scrolls up).",
@@ -204,16 +252,42 @@ export async function startMcpServer() {
 
   tool(
     "screenshot",
-    "Capture the visible part of the page, or the whole page, as an image.",
+    "Capture the visible part of the page, the whole page, or one element, as an image.",
     {
       tabId,
       fullPage: z.boolean().optional(),
+      ref: ref.optional().describe("Capture only this element, at full resolution, to look at it closely."),
       format: z.enum(["png", "jpeg"]).optional().describe("jpeg is smaller. Defaults to png, or to jpeg for fullPage. A full page is scaled down to at most 8000 pixels on its longest side."),
     },
-    async ({ tabId, fullPage, format }) => {
-      const { data, mimeType } = await browser.screenshot(tabId, { fullPage, format });
+    async ({ tabId, fullPage, ref, format }) => {
+      if (ref && fullPage) throw new Error("Give ref or fullPage, not both.");
+      const { data, mimeType } = await browser.screenshot(tabId, { fullPage, ref, format });
       return { content: [{ type: "image", data, mimeType }] };
     },
+  );
+
+  tool(
+    "viewport",
+    "Lay out the page in a tab you control as if its window had this size, to check responsive pages and phone layouts. The user's window does not change. It lasts until reset, also across navigations.",
+    {
+      tabId,
+      width: z.number().int().min(100).max(10_000).optional().describe("Width in CSS pixels, for example 390 for a phone."),
+      height: z.number().int().min(100).max(10_000).optional(),
+      mobile: z.boolean().optional().describe("Lay out as a phone does, following the page's viewport meta tag."),
+      reset: z.boolean().optional().describe("Go back to the window's own size."),
+    },
+    ({ tabId, width, height, mobile, reset }) => {
+      if (reset) return browser.setViewport(tabId, {});
+      if (!width || !height) throw new Error("Give width and height, or reset.");
+      return browser.setViewport(tabId, { width, height, mobile });
+    },
+  );
+
+  tool(
+    "recording",
+    "Record what happens in a tab you control as an animated PNG, for a demo or a bug report. Start, use the other tools, then stop. A frame is captured after each action. stop saves the file in the temporary folder and returns its path.",
+    { tabId, action: z.enum(["start", "stop"]) },
+    ({ tabId, action }) => browser.recording(tabId, { action }),
   );
 
   if (evaluateAllowed) {
@@ -244,6 +318,13 @@ export async function startMcpServer() {
   );
 
   tool(
+    "downloads",
+    "List the downloads that pages in a tab you control started while you controlled it: file name, state, size, and where the file was saved when it can be found in the Downloads folder.",
+    { tabId, seconds: z.number().optional().describe("Wait up to this long, at most 60 seconds, for downloads still in progress to finish.") },
+    ({ tabId, seconds }) => browser.downloads(tabId, { seconds }),
+  );
+
+  tool(
     "wait_for",
     "Wait until text appears or disappears on the page, for up to 15 seconds unless seconds, time or timeout says otherwise, or, with no text, for a number of seconds. Never longer than 30 seconds.",
     {
@@ -266,6 +347,27 @@ export async function startMcpServer() {
     "Accept or dismiss an alert, confirm or prompt dialog that the page opened, or a beforeunload dialog that asks whether to leave the page. Accepting a beforeunload lets the navigation go on. Other tools refuse to run while a dialog is open.",
     { tabId, accept: z.boolean(), promptText: z.string().optional() },
     ({ tabId, accept, promptText }) => browser.handleDialog(tabId, { accept, promptText }),
+  );
+
+  tool(
+    "ask_user",
+    "Ask the user a question in your agent app and wait for the answer, for a choice or confirmation that only they can make. Never ask for passwords, codes or other secrets this way.",
+    {
+      question: z.string().min(1),
+      choices: z.array(z.string()).min(2).optional().describe("Answers to choose from. Leave out for a free answer."),
+    },
+    async ({ question, choices }) => {
+      if (!server.server.getClientCapabilities()?.elicitation) {
+        throw new Error("This agent app cannot show questions from MCP servers. Ask the user in your reply instead.");
+      }
+      const answer = choices ? { type: "string", title: "Answer", enum: choices } : { type: "string", title: "Answer" };
+      const { action, content } = await server.server.elicitInput(
+        { message: question, requestedSchema: { type: "object", properties: { answer }, required: ["answer"] } },
+        { timeout: QUESTION_TIMEOUT_MS },
+      );
+      if (action !== "accept") return `The user ${action === "decline" ? "declined to answer" : "closed the question without answering"}.`;
+      return `The user answered: ${content.answer}`;
+    },
   );
 
   if (process.platform === "darwin") registerDesktopTools(tool);

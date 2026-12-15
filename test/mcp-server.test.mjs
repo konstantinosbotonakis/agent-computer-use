@@ -3,8 +3,9 @@ import { test } from "node:test";
 import { startMcpClient } from "./mcp-client.mjs";
 
 const browserTools = [
-  "click", "console_messages", "evaluate", "handle_dialog", "hover", "navigate", "network_requests", "press_key", "profile_use", "profiles_list",
-  "screenshot", "scroll", "select_option", "snapshot", "tab_claim", "tab_close", "tab_open", "tabs_list", "type", "wait_for",
+  "ask_user", "click", "console_messages", "downloads", "drag", "evaluate", "find", "handle_dialog", "hover", "navigate", "network_requests",
+  "page_text", "press_key", "profile_use", "profiles_list", "recording", "screenshot", "scroll", "select_option", "snapshot", "tab_claim", "tab_close",
+  "tab_open", "tabs_list", "type", "upload_file", "viewport", "wait_for",
 ];
 const desktopTools = [
   "desktop_action", "desktop_apps", "desktop_focus", "desktop_keep_awake", "desktop_menu", "desktop_open", "desktop_press_key",

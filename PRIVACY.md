@@ -8,8 +8,8 @@ The extension works only when coding agents on your computer ask it to. It handl
 
 - **Tab details:** the title, URL and tab group of your open tabs, when an agent asks for the tab list.
 - **Profile details:** the email address of the account your Chrome profile is signed in to (if any), the name you gave the profile in the extension's popup, the name Chrome shows for the profile, the browser's name and when you last used one of its windows. The email is shared only if you tick **Show agents this profile's account email** in the extension's popup, which grants Chrome's optional identity permission. Until you do, the extension does not read it, and the local program leaves out the account it finds in the browser's files. Clearing the box stops sharing it. The local program reads the profile's name and account from the browser's own Local State file on your computer, after it has found which profile folder the extension runs in (see "What is stored on your computer"). Agents use these details to tell several profiles apart and to work in the one you used last. Every agent you connect can see them, for every profile that has the extension, unless you turn that off with `AGENT_COMPUTER_USE_ALLOW_PROFILE_SWITCH`.
-- **Website content:** the text, page structure, screenshots, console messages and network request details of tabs that an agent opened or that you asked it to use.
-- **Input you ask an agent to make:** text the agent types and the clicks and key presses it sends to those tabs.
+- **Website content:** the text, page structure, screenshots, console messages and network request details of tabs that an agent opened or that you asked it to use, and the name, size and address of files that pages in those tabs download.
+- **Input you ask an agent to make:** text the agent types, the clicks, drags and key presses it sends to those tabs, and files on your computer that it puts in a page's file input with `upload_file`.
 
 ## What is stored on your computer
 
@@ -20,6 +20,8 @@ The extension keeps three small values in Chrome's extension storage (`chrome.st
 - `reloadedForBuild`: the build id of the last install that the extension reloaded itself for, which keeps it from reloading again and again.
 
 The local program keeps `~/.agent-computer-use/profile-cache.json`, which records where each token was found (a browser data folder and a profile folder name), so it does not have to look again. `install` also copies the program and the extension to `~/.agent-computer-use`. `uninstall` removes those copies. Delete the folder `~/.agent-computer-use` to remove everything, this cache included.
+
+When an agent records a tab with `recording`, the local program saves screenshots of that tab as an animated PNG in your computer's temporary folder and tells the agent where. It does not delete the file afterwards. You or the agent can.
 
 ## Where that data goes
 

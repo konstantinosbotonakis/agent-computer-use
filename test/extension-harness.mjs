@@ -173,7 +173,7 @@ export function loadExtension({ windows = [], email = "me@example.com", emailGra
     },
   };
   const navigator = { userAgent, userAgentData: brands ? { brands: brands.map((brand) => ({ brand })) } : undefined, brave };
-  vm.runInNewContext(fs.readFileSync(BACKGROUND, "utf8"), { chrome, navigator, console, setTimeout: fakeSetTimeout, clearTimeout: fakeClearTimeout, fetch: fakeFetch, Date, URL, crypto: globalThis.crypto }, { filename: BACKGROUND });
+  vm.runInNewContext(fs.readFileSync(BACKGROUND, "utf8"), { chrome, navigator, console, setTimeout: fakeSetTimeout, clearTimeout: fakeClearTimeout, fetch: fakeFetch, Date, URL, TextEncoder, crypto: globalThis.crypto }, { filename: BACKGROUND });
 
   let nextId = 1;
   return {

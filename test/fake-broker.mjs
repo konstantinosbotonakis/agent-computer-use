@@ -39,3 +39,7 @@ export function createFakeBroker({ ops = {}, cdp = {} } = {}) {
     operations: (op) => calls.filter(([name]) => name === op).map(([, params]) => params),
   };
 }
+
+// The name of the page-scripts.mjs function that a Runtime.evaluate expression from Browser runs
+// through runOnSite, or null for an expression of the agent's own.
+export const pageFunctionOf = (expression) => expression.match(/\)\(function (\w+)\(/)?.[1] ?? null;

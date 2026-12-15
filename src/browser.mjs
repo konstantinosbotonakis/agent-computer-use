@@ -1,15 +1,54 @@
 import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describeHost } from "./hosts.mjs";
+import { animatedPng, pngHeader } from "./apng.mjs";
 import { parseKeyCombo } from "./keys.mjs";
-import { describePage, deviceScale, focusElement, locateElement, pageHasText, revealElement, scrollPage, selectOptions, snapshotPage } from "./page-scripts.mjs";
+import {
+  chooseFileInput,
+  describePage,
+  deviceScale,
+  elementBox,
+  focusElement,
+  locateElement,
+  pageHasText,
+  putChosenFiles,
+  receiveFilePart,
+  revealElement,
+  runOnSite,
+  scrollPage,
+  selectOptions,
+  snapshotPage,
+} from "./page-scripts.mjs";
 
 const SNAPSHOT_MAX_LENGTH = 40_000;
+// find lists at most this many elements. The page script stops collecting there too.
+const FIND_LIMIT = 50;
+// A drag moves the pointer in this many steps, so a page that follows the pointer sees it move.
+const DRAG_STEPS = 5;
+// A recording keeps at most this many frames, and this many bytes of them, so a long one, or one of a
+// very big viewport, does not fill the memory.
+const MAX_RECORDING_FRAMES = 300;
+const MAX_RECORDING_BYTES = 200_000_000;
+// Files go to the page in parts of this many bytes, as base64, because one message to Chrome can
+// carry at most a megabyte. All the files of one upload together may be this big.
+const UPLOAD_PART_BYTES = 360_000;
+const MAX_UPLOAD_BYTES = 25_000_000;
+// The type a page sees for a file, by its extension. Pages often accept only some types.
+const FILE_TYPES = {
+  ".pdf": "application/pdf", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp",
+  ".svg": "image/svg+xml", ".txt": "text/plain", ".csv": "text/csv", ".json": "application/json", ".xml": "application/xml",
+  ".zip": "application/zip", ".doc": "application/msword", ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  ".xls": "application/vnd.ms-excel", ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ".mp4": "video/mp4",
+};
 const CONSOLE_LIMIT = 500;
 // One console message is cut to this many characters, and no tool result that carries page data is
 // longer than RESULT_LIMIT, so a chatty page or a big value cannot fill the agent's context.
 const CONSOLE_MESSAGE_LIMIT = 2_000;
 const RESULT_LIMIT = 40_000;
 const NETWORK_LIMIT = 300;
+const DOWNLOAD_LIMIT = 50;
 const LOAD_TIMEOUT_MS = 30_000;
 const ISOLATED_WORLD_NAME = "agent-computer-use";
 // A full page screenshot is scaled down so that neither side is more than this many device pixels.
@@ -39,8 +78,60 @@ export function defaultGroupColor(title, env = process.env) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// AGENT_COMPUTER_USE_SITES lists the sites agents may use, such as "example.com, shop.test". A site
+// includes its subdomains. Returns null, which allows every site, when the list is empty.
+export function parseSites(text) {
+  const sites = (text ?? "")
+    .split(/[\s,]+/)
+    .map((site) => site.trim().toLowerCase().replace(/^\*\./, "").replace(/\.$/, ""))
+    .filter(Boolean);
+  return sites.length ? sites : null;
+}
+
+// about:blank, the page a new tab starts on, belongs to no site, so it stays allowed. data: pages do
+// not: they can run scripts of any kind, such as one that sends a file it is given elsewhere.
+export function siteAllowed(url, sites) {
+  if (!sites) return true;
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  if (parsed.href === "about:blank") return true;
+  const host = parsed.hostname.toLowerCase();
+  return sites.some((site) => host === site || host.endsWith("." + site));
+}
+
 function truncate(text, limit) {
   return text.length > limit ? `${text.slice(0, limit)}… [${text.length - limit} more characters]` : text;
+}
+
+const megabytes = (bytes) => `${(bytes / 1_000_000).toFixed(1)} MB`;
+
+// Chrome does not say where it saved a download, so look in the Downloads folder, where it saves unless
+// the user chose another folder. When the name was taken, Chrome adds " (1)", " (2)" and so on. Only a
+// file that is the only one to fit, by its name, its time and its size, is named.
+function findDownloadedFile({ file, startedAt, receivedBytes }) {
+  const { name, ext } = path.parse(file);
+  const names = [file, ...Array.from({ length: 9 }, (_, index) => `${name} (${index + 1})${ext}`)];
+  const fits = names
+    .map((candidate) => path.join(os.homedir(), "Downloads", candidate))
+    .filter((candidate) => {
+      const stat = fs.statSync(candidate, { throwIfNoEntry: false });
+      return stat && stat.mtimeMs >= startedAt - 2000 && stat.size === receivedBytes;
+    });
+  return fits.length === 1 ? fits[0] : undefined;
+}
+
+function describeDownload(download) {
+  const from = `From ${download.url.slice(0, 300)}`;
+  if (download.state === "canceled") return `- ${download.file}: canceled. ${from}`;
+  if (download.state === "inProgress") {
+    return `- ${download.file}: downloading, ${megabytes(download.receivedBytes)}${download.totalBytes ? ` of ${megabytes(download.totalBytes)}` : ""}. ${from}`;
+  }
+  const found = findDownloadedFile(download);
+  return `- ${download.file}: finished, ${megabytes(download.totalBytes || download.receivedBytes)}, ${found ? `saved as ${found}` : "in the folder Chrome saves downloads to"}. ${from}`;
 }
 
 // Lines for a tool result. When they are too long, the newest are kept and the rest are counted.
@@ -64,6 +155,13 @@ function formatRemoteValue(remote) {
   return remote.description ?? remote.type;
 }
 
+// Thrown for a tab on a site outside AGENT_COMPUTER_USE_SITES.
+class OffSiteError extends Error {}
+
+// What a page logs, requests or downloads. A page outside AGENT_COMPUTER_USE_SITES gets none of it
+// kept, so it cannot reach the agent once the tab is back on an allowed site.
+const RECORDED_EVENTS = new Set(["Runtime.consoleAPICalled", "Runtime.exceptionThrown", "Log.entryAdded", "Network.requestWillBeSent", "Page.downloadWillBegin"]);
+
 // chrome.debugger passes DevTools errors on as JSON, such as {"code":-32000,"message":"..."}, and
 // Chrome refuses the debugger on a page that shows another extension's frame. Both are put in
 // words an agent can act on.
@@ -77,20 +175,31 @@ function chromeError(error, tabId) {
   if (/different extension/.test(message)) {
     message = `Chrome does not let Agent Computer Use control tab ${tabId} while the page shows a frame of another extension, such as a password manager's offer to save a login. Open the page again with tab_open. A new tab has the same cookies, so a login carries over. Close this tab with tab_close if you opened it.`;
   }
+  // An extension older than this MCP server refuses the commands of tools it does not know yet.
+  if (/^The DevTools command \S+ is not allowed\./.test(message)) {
+    message += " The extension is older than this MCP server. Run the install command again (npx @csltd/agent-computer-use@latest install). The extension reloads itself afterwards, or reload it once at chrome://extensions if it is older than 0.3.0.";
+  }
   return new Error(message);
 }
 
 // What the agent knows about one of its tabs. Events from Chrome keep it current.
 class TabState {
+  url = undefined; // the main frame's address, once known
   worldContextId = null;
+  pageContext = null; // { id, url } of the main frame's own script context, where evaluate runs
   mainFrameId = null;
   loading = false;
   dialog = null;
   snapshotTaken = false;
   refsLostByReattach = false;
+  viewport = null; // the size set with viewport, applied again whenever the debugger attaches afresh
+  dragData = null; // what Chrome handed over when it took over an HTML drag, during a drag
+  recording = null; // { frames: [{ png, at }], missed }, from recording start until stop
   consoleMessages = [];
   networkRequests = new Map(); // request id -> summary
+  downloads = new Map(); // download id -> { file, url, state, receivedBytes, totalBytes, startedAt }
   navigationWaits = new Set(); // navigations that a tool is waiting to see finish
+  uploads = Promise.resolve(); // the latest upload_file, which the next one waits for
 }
 
 // Tab-level browser actions for one agent, built on the native host bridge.
@@ -101,13 +210,15 @@ export class Browser {
   #hints;
   #owned = new Set(); // ids of the tabs this agent opened or claimed and still controls
   #stopped = new Map(); // tab id -> why the agent lost the tab, until it claims the tab again
+  #sites; // the sites agents may use, or null for all
 
   // claim and evaluate say whether the tab_claim and evaluate tools are on, so that what Browser tells
-  // an agent never sends it to a tool it does not have.
-  constructor(broker, { loadTimeoutMs = LOAD_TIMEOUT_MS, claim = true, evaluate = true } = {}) {
+  // an agent never sends it to a tool it does not have. sites is the list from parseSites.
+  constructor(broker, { loadTimeoutMs = LOAD_TIMEOUT_MS, claim = true, evaluate = true, sites = null } = {}) {
     this.#broker = broker;
     this.#loadTimeoutMs = loadTimeoutMs;
     this.#hints = { claim, evaluate };
+    this.#sites = sites;
     broker.onEvent((message) => this.#handleEvent(message));
   }
 
@@ -149,6 +260,10 @@ export class Browser {
   }
 
   #handleDevToolsEvent(state, method, params) {
+    // A navigation's own request comes before Chrome says the main frame went, while the tab still
+    // shows the page it leaves.
+    const offSiteNavigation = method === "Network.requestWillBeSent" && params.type === "Document" && params.frameId === state.mainFrameId && !siteAllowed(params.request.url, this.#sites);
+    if (RECORDED_EVENTS.has(method) && (!this.#onSite(state) || offSiteNavigation)) return;
     // Events from iframes carry their own frame id, and must not end a wait for the page.
     const isMainFrame = (frameId) => !state.mainFrameId || frameId === state.mainFrameId;
     switch (method) {
@@ -210,21 +325,45 @@ export class Browser {
         break;
       case "Page.frameNavigated":
         if (!params.frame.parentId) {
+          state.url = params.frame.url;
           state.mainFrameId = params.frame.id;
           state.worldContextId = null;
+          // The new page's script context is reported after this, or was just before it, with the old
+          // address. Either way the page has none known until the next one is reported.
+          state.pageContext = null;
           // Pages restored from the back/forward cache do not fire a load event.
           this.#navigationEvent(state, { navigated: params.frame.loaderId, restored: params.type === "BackForwardCacheRestore" });
         }
         break;
       case "Runtime.executionContextsCleared":
         state.worldContextId = null;
+        state.pageContext = null;
+        break;
+      case "Runtime.executionContextCreated":
+        // Isolated worlds and frames have contexts of their own.
+        if (params.context.auxData?.isDefault && params.context.auxData.frameId === state.mainFrameId) state.pageContext = { id: params.context.id, url: state.url };
         break;
       case "Page.loadEventFired":
         this.#navigationEvent(state, { loaded: true });
         break;
       case "Page.navigatedWithinDocument":
-        if (isMainFrame(params.frameId)) this.#navigationEvent(state, { sameDocument: true });
+        if (isMainFrame(params.frameId)) {
+          state.url = params.url;
+          this.#navigationEvent(state, { sameDocument: true });
+        }
         break;
+      case "Input.dragIntercepted":
+        state.dragData = params.data;
+        break;
+      case "Page.downloadWillBegin":
+        state.downloads.set(params.guid, { file: params.suggestedFilename, url: params.url, state: "inProgress", receivedBytes: 0, totalBytes: 0, startedAt: Date.now() });
+        if (state.downloads.size > DOWNLOAD_LIMIT) state.downloads.delete(state.downloads.keys().next().value);
+        break;
+      case "Page.downloadProgress": {
+        const download = state.downloads.get(params.guid);
+        if (download) Object.assign(download, { state: params.state, receivedBytes: params.receivedBytes, totalBytes: params.totalBytes });
+        break;
+      }
     }
     trimToLimit(state.consoleMessages, CONSOLE_LIMIT);
   }
@@ -237,8 +376,9 @@ export class Browser {
     }
   }
 
-  // Attaches the debugger if needed and turns on the event streams this class relies on.
-  async #ready(tabId, { allowDialog = false } = {}) {
+  // Attaches the debugger if needed and turns on the event streams this class relies on. Refuses a
+  // tab on a site outside AGENT_COMPUTER_USE_SITES, unless anySite, for navigate, which leads back.
+  async #ready(tabId, { allowDialog = false, anySite = false } = {}) {
     if (this.#stopped.has(tabId)) throw new Error(this.#stopped.get(tabId));
     const state = this.#state(tabId);
     const { fresh } = await this.#broker.request("tabs.attach", { tabId }).catch((error) => {
@@ -249,23 +389,42 @@ export class Browser {
       // the snapshot's references is gone. Runtime.enable and Log.enable replay what the page
       // logged earlier, so start the list again and let them fill it.
       state.worldContextId = null;
+      state.pageContext = null;
       state.dialog = null;
       state.loading = false;
       state.consoleMessages = [];
       if (state.snapshotTaken) state.refsLostByReattach = true;
       await this.cdp(tabId, "Page.enable");
-      state.mainFrameId = (await this.cdp(tabId, "Page.getFrameTree")).frameTree.frame.id;
+      const { frame } = (await this.cdp(tabId, "Page.getFrameTree")).frameTree;
+      state.mainFrameId = frame.id;
+      state.url = frame.url;
       await this.cdp(tabId, "Runtime.enable");
       await this.cdp(tabId, "Log.enable");
       // Only the list of requests is read, never what came back, so no response bodies are kept.
       await this.cdp(tabId, "Network.enable", { maxTotalBufferSize: 100_000, maxResourceBufferSize: 50_000 });
       // Lets background tabs behave as if focused, so focus and keyboard events work.
       await this.cdp(tabId, "Emulation.setFocusEmulationEnabled", { enabled: true });
+      // Chrome forgets a viewport size when the debugger detaches.
+      if (state.viewport) await this.#applyViewport(tabId, state);
     }
+    if (!anySite) this.#requireSite(tabId, state);
     if (state.dialog && !allowDialog) {
       throw new Error(`A JavaScript ${state.dialog.type} is open: "${state.dialog.message}". Answer it with handle_dialog first.`);
     }
     return state;
+  }
+
+  #requireSite(tabId, state) {
+    if (this.#onSite(state)) return;
+    throw new OffSiteError(`Tab ${tabId} shows ${state.url.slice(0, 200)}, which is not on one of the sites in AGENT_COMPUTER_USE_SITES (${this.#sites.join(", ")}). Navigate back to one of them, or close the tab.`);
+  }
+
+  // runOnSite answers { offSite } for a page on another site, where it did nothing.
+  #refuseOffSite(tabId, value) {
+    if (!value?.offSite) return;
+    const state = this.#state(tabId);
+    state.url = value.offSite;
+    this.#requireSite(tabId, state);
   }
 
   async #worldContext(tabId) {
@@ -281,9 +440,10 @@ export class Browser {
     return executionContextId;
   }
 
-  // Runs one of the page-scripts.mjs functions in the agent's isolated world.
+  // Runs one of the page-scripts.mjs functions in the agent's isolated world, through runOnSite,
+  // which does nothing in a page outside AGENT_COMPUTER_USE_SITES.
   async #runInPage(tabId, pageFunction, args = {}, timeoutMs) {
-    const expression = `(${pageFunction.toString()})(${JSON.stringify(args)})`;
+    const expression = `(${runOnSite.toString()})(${pageFunction.toString()}, ${JSON.stringify(args)}, ${JSON.stringify(this.#sites)})`;
     for (let attempt = 1; ; attempt++) {
       const contextId = await this.#worldContext(tabId);
       try {
@@ -297,11 +457,12 @@ export class Browser {
           throw new Error(response.exceptionDetails.exception?.description ?? response.exceptionDetails.text);
         }
         const value = response.result.value;
+        this.#refuseOffSite(tabId, value);
         if (value?.error) throw new Error(this.#withResetNote(tabId, value.error));
         return value;
       } catch (error) {
         // The isolated world disappears when the page navigates; create a new one once.
-        if (attempt === 1 && /context/i.test(error.message)) {
+        if (attempt === 1 && !(error instanceof OffSiteError) && /context/i.test(error.message)) {
           this.#state(tabId).worldContextId = null;
           continue;
         }
@@ -417,15 +578,21 @@ export class Browser {
   }
 
   // Describes the page after an action. A dialog the action opened blocks page scripts, so it
-  // is reported instead.
+  // is reported instead. An action that led off the sites in AGENT_COMPUTER_USE_SITES gets only
+  // the address it led to, so nothing of that page reaches the agent.
   async #summary(tabId, prefix) {
     const state = this.#state(tabId);
+    const offSiteNote = () =>
+      `${prefix}\nThe tab went to ${state.url.slice(0, 200)}, which is not on one of the sites in AGENT_COMPUTER_USE_SITES (${this.#sites.join(", ")}). Navigate back to one of them, or close the tab.`;
+    if (!this.#onSite(state)) return offSiteNote();
+    await this.#recordFrame(tabId, state);
     const dialogNote = () => `${prefix}\nThe page opened a JavaScript ${state.dialog.type}: "${state.dialog.message}". Answer it with handle_dialog.`;
     if (state.dialog) return dialogNote();
     try {
       const { title, url } = await this.#runInPage(tabId, describePage, {}, 5_000);
       return `${prefix}\nPage: ${title}\nURL: ${url}`;
     } catch (error) {
+      if (error instanceof OffSiteError) return offSiteNote();
       if (state.dialog) return dialogNote();
       throw error;
     }
@@ -460,6 +627,7 @@ export class Browser {
 
   // color repaints the group when it already exists. defaultColor only colours a new group.
   async openTab({ url, group, color, defaultColor }) {
+    if (!siteAllowed(url || "about:blank", this.#sites)) throw new Error(this.#notASite(url));
     const { tabId } = await this.#broker.request("tabs.open", { url, group, color, defaultColor });
     this.#owned.add(tabId);
     try {
@@ -490,7 +658,10 @@ export class Browser {
   }
 
   async navigate(tabId, { url, action }) {
-    await this.#ready(tabId);
+    if (url && !siteAllowed(url, this.#sites)) throw new Error(this.#notASite(url));
+    // Going to an allowed address, or back or forward to one, may leave a page on another site. A
+    // reload stays where it is, so it may not.
+    await this.#ready(tabId, { anySite: action !== "reload" });
     let note;
     if (url) {
       note = await this.#navigateAndWait(tabId, () => this.cdp(tabId, "Page.navigate", { url }), { newDocument: true });
@@ -500,9 +671,19 @@ export class Browser {
       const { currentIndex, entries } = await this.cdp(tabId, "Page.getNavigationHistory");
       const entry = entries[currentIndex + (action === "back" ? -1 : 1)];
       if (!entry) throw new Error(`There is no page to go ${action} to.`);
+      if (!siteAllowed(entry.url, this.#sites)) throw new Error(this.#notASite(entry.url));
       note = await this.#navigateAndWait(tabId, () => this.cdp(tabId, "Page.navigateToHistoryEntry", { entryId: entry.id }));
     }
     return this.#summary(tabId, note || "Navigation finished.");
+  }
+
+  #notASite(url) {
+    return `${url.slice(0, 200)} is not on one of the sites in AGENT_COMPUTER_USE_SITES (${this.#sites.join(", ")}).`;
+  }
+
+  // Whether the tab's page, once known, is on one of the sites agents may use.
+  #onSite(state) {
+    return state.url === undefined || siteAllowed(state.url, this.#sites);
   }
 
   async snapshot(tabId) {
@@ -512,7 +693,32 @@ export class Browser {
     state.snapshotTaken = true;
     state.refsLostByReattach = false;
     if (!truncated) return text;
-    return `${text}\n[Snapshot truncated at ${SNAPSHOT_MAX_LENGTH} characters. ${this.#hints.evaluate ? "Scroll or use evaluate to read the rest." : "Scroll to read the rest."}]`;
+    return `${text}\n[Snapshot truncated at ${SNAPSHOT_MAX_LENGTH} characters. Use find to look for an element, ${this.#hints.evaluate ? "page_text or evaluate" : "page_text"} to read the rest, or scroll.]`;
+  }
+
+  // The elements whose role is role and whose name contains name, with references for the tools.
+  async find(tabId, { role, name }) {
+    await this.#ready(tabId);
+    const query = { role: role?.trim().toLowerCase() || undefined, name: name?.trim().toLowerCase() || undefined };
+    const { matches, total } = await this.#runInPage(tabId, snapshotPage, { maxLength: Number.MAX_SAFE_INTEGER, find: query });
+    const state = this.#state(tabId);
+    state.snapshotTaken = true;
+    state.refsLostByReattach = false;
+    const asked = [query.role && `role ${query.role}`, query.name && `a name containing "${query.name}"`].filter(Boolean).join(" and ");
+    if (!total) return `Nothing on the page has ${asked}. Take a snapshot to see what there is.`;
+    const head =
+      total > FIND_LIMIT
+        ? `${total} elements have ${asked}. These are the first ${FIND_LIMIT}. Search more narrowly to see the others.`
+        : `${total} ${total === 1 ? "element has" : "elements have"} ${asked}:`;
+    return [head, ...matches.slice(0, FIND_LIMIT)].join("\n");
+  }
+
+  // The text the page shows, or the part of it that ref stands for, one block per line.
+  async pageText(tabId, { ref }) {
+    await this.#ready(tabId);
+    const { text, truncated } = await this.#runInPage(tabId, snapshotPage, { maxLength: RESULT_LIMIT, read: { ref } });
+    if (truncated) return `${text}\n[Text cut at ${RESULT_LIMIT} characters. Pass the ref of one part of the page to read only that part.]`;
+    return text || "The page shows no text.";
   }
 
   async #mouseAt(tabId, ref, events) {
@@ -533,8 +739,9 @@ export class Browser {
   }
 
   async hover(tabId, { ref }) {
-    await this.#ready(tabId);
+    const state = await this.#ready(tabId);
     await this.#mouseAt(tabId, ref, [{ type: "mouseMoved" }]);
+    await this.#recordFrame(tabId, state);
     return `Moved the agent's pointer over ${ref}. The user's own pointer did not move.`;
   }
 
@@ -564,28 +771,36 @@ export class Browser {
   }
 
   async selectOption(tabId, { ref, values }) {
-    await this.#ready(tabId);
+    const state = await this.#ready(tabId);
     const { selected } = await this.#runInPage(tabId, selectOptions, { ref, values });
+    await this.#recordFrame(tabId, state);
     return `Selected ${selected.map((label) => `"${label}"`).join(", ")} in ${ref}.`;
   }
 
   async scroll(tabId, { ref, pages = 1 }) {
-    await this.#ready(tabId);
+    const state = await this.#ready(tabId);
     if (ref) {
       await this.#runInPage(tabId, revealElement, { ref });
+      await this.#recordFrame(tabId, state);
       return `Scrolled ${ref} into view.`;
     }
     const { viewportHeight } = await this.#runInPage(tabId, scrollPage, { pixels: 0 });
     const position = await this.#runInPage(tabId, scrollPage, { pixels: Math.round(pages * viewportHeight * 0.9) });
+    await this.#recordFrame(tabId, state);
     return `Scrolled to ${position.scrollY} of ${position.pageHeight} pixels (viewport ${position.viewportHeight}).`;
   }
 
   // A full page screenshot is a jpeg unless png is asked for, because a long page is far smaller as a jpeg.
-  async screenshot(tabId, { fullPage = false, format = fullPage ? "jpeg" : "png" }) {
+  async screenshot(tabId, { fullPage = false, format = fullPage ? "jpeg" : "png", ref }) {
     await this.#ready(tabId);
     const options = { format, captureBeyondViewport: fullPage };
     if (format === "jpeg") options.quality = 80;
-    if (fullPage) {
+    if (ref) {
+      // The element alone, at full resolution. The box is in CSS pixels of the whole page.
+      const box = await this.#runInPage(tabId, elementBox, { ref });
+      options.captureBeyondViewport = true;
+      options.clip = { ...box, scale: 1 };
+    } else if (fullPage) {
       const { cssContentSize } = await this.cdp(tabId, "Page.getLayoutMetrics");
       const { ratio } = await this.#runInPage(tabId, deviceScale);
       const longestSide = Math.max(cssContentSize.width, cssContentSize.height) * ratio;
@@ -593,17 +808,177 @@ export class Browser {
       options.clip = { x: 0, y: 0, width: cssContentSize.width, height: cssContentSize.height, scale };
     }
     const { data } = await this.cdp(tabId, "Page.captureScreenshot", options, 20_000);
+    // The tab may have gone to another site while the picture was taken.
+    this.#requireSite(tabId, this.#state(tabId));
     return { data, mimeType: `image/${format}` };
   }
 
-  async evaluate(tabId, { expression }) {
+  // Lays the page out as if the window had this size, or the window's own size again without one.
+  async setViewport(tabId, { width, height, mobile = false }) {
+    const state = await this.#ready(tabId);
+    state.viewport = width && height ? { width, height, mobile, deviceScaleFactor: 0 } : null;
+    await this.#applyViewport(tabId, state);
+    const done = state.viewport
+      ? `Tab ${tabId} lays out pages at ${width}×${height}${mobile ? " as a phone" : ""} now, until you reset it. The user's window did not change.`
+      : `Tab ${tabId} lays out pages at its window's size again.`;
+    return this.#summary(tabId, done);
+  }
+
+  #applyViewport(tabId, state) {
+    if (state.viewport) return this.cdp(tabId, "Emulation.setDeviceMetricsOverride", state.viewport);
+    return this.cdp(tabId, "Emulation.clearDeviceMetricsOverride");
+  }
+
+  // Presses on one element, moves to another and lets go. Chrome hands an HTML drag (draggable
+  // elements, file drops) over to the debugger instead of running it, so that one is finished with
+  // drag events. A page that follows the pointer itself gets the mouse moves and the release.
+  async drag(tabId, { from, to }) {
+    const state = await this.#ready(tabId);
+    const start = await this.#runInPage(tabId, locateElement, { ref: from });
+    const end = await this.#runInPage(tabId, locateElement, { ref: to, scroll: false });
+    const mouse = (type, { x, y }, extra = {}) => this.cdp(tabId, "Input.dispatchMouseEvent", { type, x, y, button: "left", ...extra });
+    state.dragData = null;
+    await this.cdp(tabId, "Input.setInterceptDrags", { enabled: true });
+    try {
+      await mouse("mouseMoved", start, { button: "none" });
+      await mouse("mousePressed", start, { buttons: 1, clickCount: 1 });
+      for (let step = 1; step <= DRAG_STEPS; step++) {
+        const at = { x: start.x + ((end.x - start.x) * step) / DRAG_STEPS, y: start.y + ((end.y - start.y) * step) / DRAG_STEPS };
+        await mouse("mouseMoved", at, { buttons: 1 });
+      }
+      // The handed-over drag arrives as an event.
+      await sleep(100);
+      if (state.dragData) {
+        // The extension has left out what would not fit in one message back to Chrome.
+        const data = state.dragData;
+        try {
+          for (const type of ["dragEnter", "dragOver", "drop"]) await this.cdp(tabId, "Input.dispatchDragEvent", { type, x: end.x, y: end.y, data });
+        } catch (error) {
+          // The page would go on waiting for the drop.
+          await this.cdp(tabId, "Input.dispatchDragEvent", { type: "dragCancel", x: end.x, y: end.y, data: { items: [], dragOperationsMask: data.dragOperationsMask } }).catch(() => {});
+          throw error;
+        }
+      } else {
+        await mouse("mouseReleased", end, { buttons: 0, clickCount: 1 });
+      }
+    } finally {
+      state.dragData = null;
+      await this.cdp(tabId, "Input.setInterceptDrags", { enabled: false });
+    }
+    await this.#settle(tabId);
+    return this.#summary(tabId, `Dragged ${from} to ${to}.`);
+  }
+
+  // Puts local files in a file input, as if the user had chosen them in the file picker. The files are
+  // read here and built in the page, because Chrome only lets an extension's debugger hand a page
+  // local files when the user has allowed the extension access to file URLs.
+  async uploadFile(tabId, { ref, paths }) {
+    let total = 0;
+    for (const file of paths) {
+      if (!path.isAbsolute(file)) throw new Error(`${file} is not an absolute path. Give the full path of each file.`);
+      const stat = fs.statSync(file, { throwIfNoEntry: false });
+      if (!stat?.isFile()) throw new Error(`There is no file at ${file}.`);
+      total += stat.size;
+    }
+    if (total > MAX_UPLOAD_BYTES) throw new Error(`The files come to ${megabytes(total)}, more than the ${megabytes(MAX_UPLOAD_BYTES)} one upload can take.`);
+    // Two uploads at once would share the page's note of the chosen input and of the parts received
+    // so far, so they take turns.
+    const state = this.#state(tabId);
+    const upload = state.uploads.then(() => this.#upload(tabId, { ref, paths }));
+    state.uploads = upload.catch(() => {});
+    return upload;
+  }
+
+  async #upload(tabId, { ref, paths }) {
     await this.#ready(tabId);
+    await this.#runInPage(tabId, chooseFileInput, { ref, count: paths.length });
+    for (const file of paths) {
+      const bytes = fs.readFileSync(file);
+      const name = path.basename(file);
+      const type = FILE_TYPES[path.extname(file).toLowerCase()] ?? "";
+      // An empty file still needs its one, last, part.
+      for (let start = 0; start === 0 || start < bytes.length; start += UPLOAD_PART_BYTES) {
+        const data = bytes.subarray(start, start + UPLOAD_PART_BYTES).toString("base64");
+        await this.#runInPage(tabId, receiveFilePart, { data, name, type, last: start + UPLOAD_PART_BYTES >= bytes.length });
+      }
+    }
+    await this.#runInPage(tabId, putChosenFiles);
+    return this.#summary(tabId, `Chose ${paths.map((file) => path.basename(file)).join(", ")} in the file input${ref ? ` of ${ref}` : ""}.`);
+  }
+
+  // The downloads that pages in the tab started while the agent controlled it. With seconds, waits
+  // up to that long (at most 60) for the ones still in progress.
+  async downloads(tabId, { seconds = 0 }) {
+    const state = await this.#ready(tabId, { allowDialog: true });
+    const deadline = Date.now() + Math.min(seconds, 60) * 1000;
+    const inProgress = () => [...state.downloads.values()].some((download) => download.state === "inProgress");
+    while (inProgress() && Date.now() < deadline) await sleep(250);
+    if (!state.downloads.size) return "Pages in this tab have started no downloads while you controlled it.";
+    return limitLines([...state.downloads.values()].map(describeDownload), RESULT_LIMIT, "downloads");
+  }
+
+  // From start to stop, a frame is captured after each action, and stop saves them as an animated
+  // PNG in the temporary folder. Each frame shows for as long as the page did, from half a second
+  // to three, and the last one for two.
+  async recording(tabId, { action }) {
+    const state = await this.#ready(tabId);
+    if (action === "start") {
+      state.recording = { frames: [], bytes: 0, missed: 0 };
+      await this.#recordFrame(tabId, state);
+      return `Recording tab ${tabId}. A frame is captured after each action, until recording stop.`;
+    }
+    if (!state.recording) throw new Error(`Tab ${tabId} is not being recorded. Start with action "start".`);
+    await this.#recordFrame(tabId, state);
+    const { frames, missed } = state.recording;
+    state.recording = null;
+    if (!frames.length) throw new Error("No frame could be captured, so there is nothing to save.");
+    const delays = frames.map((frame, index) => (index + 1 < frames.length ? Math.min(3000, Math.max(500, frames[index + 1].at - frame.at)) : 2000));
+    // A folder of its own, made with a random name and for this user only, so nobody else can put a
+    // file or a link where the recording goes.
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), "agent-computer-use-"));
+    const file = path.join(folder, `tab-${tabId}-${new Date().toISOString().replace(/[:.]/g, "-")}.png`);
+    fs.writeFileSync(file, animatedPng(frames.map(({ png }, index) => ({ png, delayMs: delays[index] }))), { flag: "wx", mode: 0o600 });
+    const note = missed
+      ? ` ${missed} frames were left out: the page was a different size, a dialog was open, the tab was on a site outside AGENT_COMPUTER_USE_SITES, or the recording was full (${MAX_RECORDING_FRAMES} frames or ${megabytes(MAX_RECORDING_BYTES)}).`
+      : "";
+    return `Saved ${frames.length} frames as an animated PNG at ${file}. Browsers and image viewers play it like a GIF.${note}`;
+  }
+
+  // A frame that cannot be taken is counted and left out. It never fails the action it follows.
+  async #recordFrame(tabId, state) {
+    const recording = state.recording;
+    if (!recording) return;
+    if (state.dialog || !this.#onSite(state) || recording.frames.length >= MAX_RECORDING_FRAMES) {
+      recording.missed++;
+      return;
+    }
+    try {
+      const png = Buffer.from((await this.cdp(tabId, "Page.captureScreenshot", { format: "png" }, 20_000)).data, "base64");
+      if (!this.#onSite(state)) throw new Error("another site");
+      if (recording.frames.length && !pngHeader(png).equals(pngHeader(recording.frames[0].png))) throw new Error("another size");
+      if (recording.bytes + png.length > MAX_RECORDING_BYTES) throw new Error("full");
+      recording.frames.push({ png, at: Date.now() });
+      recording.bytes += png.length;
+    } catch {
+      recording.missed++;
+    }
+  }
+
+  async evaluate(tabId, { expression }) {
+    const state = await this.#ready(tabId);
+    // With AGENT_COMPUTER_USE_SITES, the expression runs in the script context of the page that was
+    // checked. A tab that has gone to another page since has a new context, and Chrome refuses the old.
+    const contextId = this.#sites ? this.#checkedPageContext(tabId, state) : undefined;
     const response = await this.cdp(tabId, "Runtime.evaluate", {
       expression,
+      contextId,
       returnByValue: true,
       awaitPromise: true,
       userGesture: true,
       timeout: 10_000,
+    }).catch((error) => {
+      if (contextId && /Cannot find context/i.test(error.message)) throw new Error(`Tab ${tabId} went to another page as the expression was sent, so it did not run. Try again.`);
+      throw error;
     });
     if (response.exceptionDetails) {
       throw new Error(response.exceptionDetails.exception?.description ?? response.exceptionDetails.text);
@@ -612,6 +987,14 @@ export class Browser {
     if (result.type === "undefined") return "undefined";
     const text = result.value !== undefined ? JSON.stringify(result.value, null, 2) : (result.description ?? result.type);
     return text.length > RESULT_LIMIT ? `${text.slice(0, RESULT_LIMIT)}\n[The result was ${text.length} characters, and is cut at ${RESULT_LIMIT}. Return less, for example a slice, a count or only the fields you need.]` : text;
+  }
+
+  #checkedPageContext(tabId, state) {
+    if (!state.pageContext) {
+      throw new Error(`Tab ${tabId} has not said yet which script context is its page's, so evaluate cannot be kept to the sites in AGENT_COMPUTER_USE_SITES. Try again in a moment. If this goes on, the extension is older than this MCP server: run the install command again.`);
+    }
+    this.#requireSite(tabId, { url: state.pageContext.url });
+    return state.pageContext.id;
   }
 
   async consoleMessages(tabId, { clear = false }) {
