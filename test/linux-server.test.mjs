@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { Browser } from "../src/browser.mjs";
-import { linuxDesktopEnabled } from "../src/linux-desktop.mjs";
+import { desktopEnvironment, linuxDesktopEnabled, registerLinuxDesktop } from "../src/linux-desktop.mjs";
 import { sessionName, serverUnit } from "../src/linux-server.mjs";
 import { createFakeBroker } from "./fake-broker.mjs";
 
@@ -71,4 +72,23 @@ test("a managed capture never asks for a second frame after leaving an allowed s
   await browser.claimTab(1);
   await assert.rejects(browser.screenshot(1, {}), /other\.test/);
   assert.equal(broker.commands("Page.captureScreenshot").length, 1);
+});
+
+test("X11 helpers inherit desktop settings without credentials or executable overrides", () => {
+  const settings = { HOME: "/home/user", DISPLAY: ":7", XAUTHORITY: "/run/user/1000/Xauthority",
+    DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus", LANG: "el_GR.UTF-8", LC_CTYPE: "C.UTF-8",
+    XDG_RUNTIME_DIR: "/run/user/1000", XDG_CONFIG_HOME: "/home/user/.config" };
+  assert.deepEqual(desktopEnvironment({
+    ...settings, PATH: "/custom", SSH_AUTH_SOCK: "private", PROVIDER_TOKEN: "private",
+    LD_PRELOAD: "/custom/library", LC_FAKE_KEY: "private", XDG_FAKE_KEY: "private",
+  }), { ...settings, PATH: "/usr/local/bin:/usr/bin:/bin" });
+});
+
+test("the Linux reference lists every registered desktop tool exactly once", () => {
+  const names = [];
+  registerLinuxDesktop((name) => names.push(name));
+  const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
+  const section = readme.split("## Linux desktops")[1].split("### Managed Linux server")[0];
+  const documented = [...section.matchAll(/^\| `(desktop_\w+)` \|/gm)].map((match) => match[1]);
+  assert.deepEqual(documented.sort(), names.sort());
 });

@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import struct
 import subprocess
 import sys
 from aiohttp import web, WSMsgType
@@ -49,17 +50,22 @@ async def supervise(*args):
     raise RuntimeError(f"{args[0]} exited ({code})")
 
 
+def write_authority(auth):
+    # Xauthority uses big-endian, length-prefixed byte strings. FamilyLocal restricts
+    # this private cookie to the host. An empty number matches whichever display
+    # -displayfd allocates, so both X and its clients read the same record.
+    def field(value):
+        return struct.pack("!H", len(value)) + value
+
+    auth.touch(mode=0o600)
+    auth.write_bytes(struct.pack("!H", 256) + field(os.fsencode(os.uname().nodename)) +
+                     field(b"") + field(b"MIT-MAGIC-COOKIE-1") + field(secrets.token_bytes(16)))
+
+
 async def main():
     auth = runtime / "Xauthority"
-    auth.touch(mode=0o600)
+    write_authority(auth)
     os.environ["XAUTHORITY"] = str(auth)
-    cookie = secrets.token_hex(16)
-
-    def authorize(display):
-        subprocess.run(["xauth", "-q"], input=f"add {display} . {cookie}\n", text=True, check=True)
-
-    # X reads the cookie on startup. -displayfd allocates a free display atomically.
-    authorize(":0")
     read_fd, write_fd = os.pipe()
     display = await asyncio.create_subprocess_exec(
         "Xtigervnc", "-displayfd", str(write_fd), "-nolisten", "tcp", "-auth", str(auth),
@@ -70,7 +76,6 @@ async def main():
     with os.fdopen(read_fd) as pipe:
         number = int(await asyncio.wait_for(asyncio.to_thread(pipe.readline), 10))
     os.environ["DISPLAY"] = f":{number}"
-    authorize(os.environ["DISPLAY"])
     # Chromium resolves native manifests relative to its default config directory
     # even with --user-data-dir. Keep both paths private to this session.
     config = state / "config"

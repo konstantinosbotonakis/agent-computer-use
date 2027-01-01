@@ -8,17 +8,34 @@ export function linuxDesktopEnabled(session, env = process.env) {
   return session ? !["0", "false"].includes(env.AGENT_COMPUTER_USE_DESKTOP) : env.AGENT_COMPUTER_USE_DESKTOP === "1";
 }
 
+// A desktop app may outlive the agent. Pass only the settings used by the desktop session.
+const desktopKeys = [
+  "HOME", "USER", "LOGNAME", "DISPLAY", "XAUTHORITY", "XAUTHLOCALHOSTNAME", "DBUS_SESSION_BUS_ADDRESS",
+  "AT_SPI_BUS_ADDRESS", "GTK_MODULES", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_DATA_DIRS",
+  "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "LANG", "LANGUAGE", "LC_ALL", "LC_CTYPE", "LC_MESSAGES",
+  "LC_TIME", "LC_NUMERIC", "LC_MONETARY", "LC_COLLATE",
+];
+
+export function desktopEnvironment(source) {
+  const env = { PATH: "/usr/local/bin:/usr/bin:/bin", LANG: "C.UTF-8" };
+  for (const key of desktopKeys) {
+    if (source[key] !== undefined) env[key] = source[key];
+  }
+  return env;
+}
+
 export async function linuxDesktop(session, op, args = {}) {
   // Read the active display on every call. After recovery the X server may get a new number.
-  // A desktop app may outlive the agent. Do not pass provider credentials to it.
-  const env = session ? { PATH: "/usr/local/bin:/usr/bin:/bin", LANG: "C.UTF-8" } : { ...process.env };
+  let source = process.env;
   if (session) {
     const file = path.join(session.runtime, "display.json");
     if (!fs.existsSync(file)) throw new Error("Linux display unavailable. Check browser status for this session.");
-    Object.assign(env, JSON.parse(fs.readFileSync(file, "utf8")));
-  } else if (!env.DISPLAY || env.XDG_SESSION_TYPE === "wayland" || env.WAYLAND_DISPLAY) {
+    source = JSON.parse(fs.readFileSync(file, "utf8"));
+  }
+  if (!source.DISPLAY || source.XDG_SESSION_TYPE === "wayland" || source.WAYLAND_DISPLAY) {
     throw new Error("Desktop tools need an X11 session. Use --server for a private virtual display.");
   }
+  const env = desktopEnvironment(source);
   const helper = fileURLToPath(new URL("./linux-desktop.py", import.meta.url));
   return new Promise((resolve, reject) => {
     const child = execFile("/usr/bin/python3", ["-I", helper, op], { env, timeout: 30000, maxBuffer: 24 * 1024 * 1024 }, (error, stdout, stderr) => {

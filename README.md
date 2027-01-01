@@ -187,11 +187,23 @@ Snapshots and element lookups run in an isolated script world, so the page's own
 
 For an existing X11 desktop, keep the normal browser installation. Set `AGENT_COMPUTER_USE_DESKTOP=1` in the MCP environment to enable desktop tools. Start the agent in your graphical session with access to its display and D-Bus. On Debian or Ubuntu, install `python3-pyatspi python3-gi python3-pil at-spi2-core xdotool x11-xserver-utils`. Run `doctor` with that variable set. Native Wayland desktop control is unsupported. Browser tools still work independently.
 
-Use `desktop_apps` to find the running app name or PID. `desktop_open` accepts an installed desktop entry such as `org.xfce.mousepad.desktop`. Inspect controls with `desktop_snapshot`, use the action names it lists and refresh after changes. Some apps expose few controls. For keyboard or pointer input, focus the window first. Shortcuts use Linux names such as `Control+s`. Window screenshots capture visible pixels, including overlapping windows. `desktop_keep_awake` changes the X11 blanking timer only.
+Start with `desktop_apps` and use the exact app name or PID it returns. For keyboard or pointer input, focus the window first. Some apps expose few controls through AT-SPI.
 
 | Linux tool | What it does |
 | --- | --- |
+| `desktop_status` | Reports the X11 display, accessibility connection and screen saver timeout. |
+| `desktop_apps` | Lists accessible apps, process IDs and window titles. |
+| `desktop_open` | Opens an installed app by name or desktop ID, such as `org.xfce.mousepad.desktop`, a document by absolute path or an HTTP(S) URL. |
+| `desktop_focus` | Activates the app's window and gives it keyboard focus. |
+| `desktop_snapshot` | Lists controls, text, action names and references. Set `menus` to include menu bars. Refresh after changes. |
+| `desktop_action` | Runs a named action on a referenced control, or its first action if you omit the name. |
+| `desktop_set_value` | Replaces the text in an editable control by reference. |
+| `desktop_menu` | Selects a menu item by its label path, for example `["File", "New"]`. |
+| `desktop_type` | Types text into the focused window. |
+| `desktop_press_key` | Sends a key or shortcut such as `Enter` or `Control+s` to the focused window. |
 | `desktop_click` | Moves the pointer and clicks at window-relative pixel coordinates in the focused app. |
+| `desktop_keep_awake` | Disables X11 screen blanking or restores the default timer. System suspend settings stay unchanged. |
+| `desktop_screenshot` | Captures the screen or the app's visible window area as a PNG, including overlapping windows. |
 
 Desktop access lets an agent operate applications and read the screen. Browser site and tab restrictions apply only to browser tools. Give desktop access only to trusted agents.
 

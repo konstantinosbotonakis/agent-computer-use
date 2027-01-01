@@ -42,6 +42,10 @@ test("two live sessions isolate tabs, browser storage, X11 and AT-SPI", live, as
   const clients = await Promise.all(sessions.map((s) => connect(t, s)));
   const statuses = await Promise.all(clients.map(async (call) => JSON.parse(await call("desktop_status"))));
   assert.notEqual(statuses[0].display, statuses[1].display);
+  // One display must be nonzero. Exercise a fresh X11 client on both displays
+  // before opening tabs or launching an app through the accessibility bus.
+  assert.ok(statuses.some(({ display }) => /^:[1-9]\d*$/.test(display)));
+  await Promise.all(clients.map((call) => call("desktop_screenshot")));
   const tabs = [];
   try {
     await Promise.all(clients.map(async (call, i) => {

@@ -41,7 +41,7 @@ WantedBy=default.target
 `;
 }
 
-const packages = "tigervnc-standalone-server xauth x11-xserver-utils x11-utils openbox xdotool at-spi2-core python3-pyatspi python3-gi gir1.2-gtk-3.0 python3-pil novnc fonts-liberation fonts-noto-color-emoji dbus-x11 xdg-utils python3-aiohttp";
+const packages = "tigervnc-standalone-server x11-xserver-utils x11-utils openbox xdotool at-spi2-core python3-pyatspi python3-gi gir1.2-gtk-3.0 python3-pil novnc fonts-liberation fonts-noto-color-emoji dbus-x11 xdg-utils python3-aiohttp";
 function installedBrowser() {
   return ["/usr/bin/brave-browser", "/usr/bin/chromium", "/usr/bin/chromium-browser"].find((bin) => {
     if (!fs.existsSync(bin)) return false;
@@ -80,7 +80,7 @@ export function serverSession(name) {
       }
       const browser = installedBrowser();
       if (!browser) throw new Error("Install a native Chromium or Brave .deb with unpacked extension support.");
-      for (const bin of ["Xtigervnc", "xauth", "openbox", "xdotool", "xset", "dbus-run-session", "xdpyinfo", "xdg-open"]) {
+      for (const bin of ["Xtigervnc", "openbox", "xdotool", "xset", "dbus-run-session", "xdpyinfo", "xdg-open"]) {
         if (!fs.existsSync("/usr/bin/" + bin)) throw new Error(`Missing ${bin}. On Debian or Ubuntu use install --server --deps.`);
       }
       fs.accessSync("/usr/share/novnc/vnc.html");
