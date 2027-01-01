@@ -12,7 +12,7 @@ It works through a Chrome extension. Chrome's remote debugging stays off, so the
 
 ## Install
 
-You need macOS, Linux or Windows 10 or later, Chrome, Chromium, Brave or Edge 116 or later, and Node.js 20 or later. The browser tools work on all three systems. The [Mac app tools](#mac-apps-macos) are macOS-only.
+You need macOS, Linux or Windows 10 or later, Chrome, Chromium, Brave or Edge 116 or later, and Node.js 20 or later. The browser tools work on all three systems. For desktop control see [Mac apps](#mac-apps-macos) and [Linux desktops](#linux-desktops).
 
 ```sh
 npx @csltd/agent-computer-use install
@@ -183,6 +183,53 @@ Set these in the `env` of the agent's MCP server entry. They are all optional.
 
 Snapshots and element lookups run in an isolated script world, so the page's own scripts cannot see or change them. Snapshots leave out text nobody can see (fully transparent, without size, or above or left of the page) and put page text in quotes with backslashes and quotes escaped, so a page cannot slip in lines that look like controls. That makes hidden instructions harder to plant. It does not stop a page from saying something misleading in plain sight, so treat everything a page says as untrusted.
 
+## Linux desktops
+
+For an existing X11 desktop, keep the normal browser installation. Set `AGENT_COMPUTER_USE_DESKTOP=1` in the MCP environment to enable desktop tools. Start the agent in your graphical session with access to its display and D-Bus. On Debian or Ubuntu, install `python3-pyatspi python3-gi python3-pil at-spi2-core xdotool x11-xserver-utils`. Run `doctor` with that variable set. Native Wayland desktop control is unsupported. Browser tools still work independently.
+
+Use `desktop_apps` to find the running app name or PID. `desktop_open` accepts an installed desktop entry such as `org.xfce.mousepad.desktop`. Inspect controls with `desktop_snapshot`, use the action names it lists and refresh after changes. Some apps expose few controls. For keyboard or pointer input, focus the window first. Shortcuts use Linux names such as `Control+s`. Window screenshots capture visible pixels, including overlapping windows. `desktop_keep_awake` changes the X11 blanking timer only.
+
+| Linux tool | What it does |
+| --- | --- |
+| `desktop_click` | Moves the pointer and clicks at window-relative pixel coordinates in the focused app. |
+
+Desktop access lets an agent operate applications and read the screen. Browser site and tab restrictions apply only to browser tools. Give desktop access only to trusted agents.
+
+### Managed Linux server
+
+Run the CLI as a regular user with a systemd user manager. The examples below use an installed `agent-computer-use` executable. From a checkout run `npm ci` and substitute `node bin/agent-computer-use.mjs` for that executable.
+
+```sh
+agent-computer-use install --server --deps
+agent-computer-use doctor --server
+agent-computer-use mcp --server
+```
+
+`--deps` runs apt through sudo for the desktop packages. It uses Debian Chromium or Brave from an already configured Brave repository on Ubuntu. Ubuntu's Chromium Snap is unsuitable for this native host setup. Omit `--deps` when the packages are present. The browser must support loading unpacked extensions. To run before login and after logout, enable lingering for the account with `loginctl enable-linger "$USER"`.
+
+Each session has a systemd user service with a virtual X11 display, Openbox, a private accessibility bus, a persistent browser profile and a noVNC viewer. Set `AGENT_COMPUTER_USE_DESKTOP=0` on the MCP process to hide desktop tools. Closing the browser restarts that desktop, including its display. Save work before restarting, reinstalling or stopping it. Apps and tabs may close. The profile stays under `~/.agent-computer-use/servers/<name>/profile`.
+
+```sh
+agent-computer-use browser status
+agent-computer-use browser restart
+agent-computer-use browser stop
+agent-computer-use browser start
+agent-computer-use install --session worker
+agent-computer-use mcp --session worker
+```
+
+Use `--session worker` on any of these commands to select a second desktop. Point each concurrent agent at its own named MCP process. `--server` selects `default`. Sessions separate tabs, downloads, display input and browser storage. Processes under the same Unix account can still access each other's files. Use separate accounts for separate trust boundaries. `uninstall --session worker` removes its service and host registration and keeps its profile.
+
+### View or take over a session
+
+Ask the agent to pause input. Forward the viewer socket printed by `doctor --server` over SSH, replacing the host and socket path as needed.
+
+```sh
+ssh -N -L 127.0.0.1:6080:/run/user/1000/acu-default/viewer.sock user@host
+```
+
+Open [the viewer](http://127.0.0.1:6080/vnc.html?autoconnect=1&resize=scale) on the SSH client. The tunnel gives anyone who can reach that local port control of the display. Use a trusted client and close the tunnel when finished. The server listens on private Unix sockets. Do not expose them on a public interface.
+
 ## Mac apps (macOS)
 
 On macOS the same MCP server also controls native apps through the Accessibility API. Agents read an app's windows as an outline of controls with `[ref=...]` references and act on them by reference, the same way they work with pages. The user's pointer does not move.
@@ -233,7 +280,7 @@ macOS grants Accessibility and Screen Recording to the app that starts the agent
 
 ## Privacy
 
-Nothing is sent to the developer or any server. The extension passes page content and tab details only to the local program, which passes them to the agents you connect. See [PRIVACY.md](PRIVACY.md).
+Nothing is sent to the developer. A managed Linux session runs on the host you choose. The extension passes page content and tab details only to the local program, which passes them to the agents you connect. See [PRIVACY.md](PRIVACY.md).
 
 ## Limitations
 
@@ -243,7 +290,7 @@ Nothing is sent to the developer or any server. The extension passes page conten
 - Chrome does not let an extension debug a page while it shows a frame of another extension, such as a password manager's offer to save a login after a sign-in. With [site access](#site-access) the extension removes such frames. Without it, the tools say so, and the agent opens the page again in a new tab, which keeps the login.
 - Mac apps built without accessibility support, such as some games and canvas-drawn apps, show few or no controls in `desktop_snapshot`.
 - Menu commands and shortcuts that act on the current selection only work in the front app. Call `desktop_focus` first.
-- The desktop tools are macOS-only. On Windows and Linux the MCP server offers the browser tools only.
+- Windows supports the browser tools. Linux desktop tools require X11 or a managed server session.
 - On Windows and Linux, shortcuts use `Control` rather than `Meta`, for example `Control+a` to select all.
 
 ## Uninstall

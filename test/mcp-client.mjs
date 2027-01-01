@@ -8,9 +8,9 @@ const CLI = fileURLToPath(new URL("../bin/agent-computer-use.mjs", import.meta.u
 
 // Starts the MCP server with an empty state folder, so it finds no Chrome, and talks to it the
 // way an agent does. env adds to the server's environment. Call t.after(client.stop).
-export async function startMcpClient(env = {}) {
+export async function startMcpClient(env = {}, options = []) {
   const stateDir = fs.mkdtempSync(path.join(TEMP_ROOT, "acu-"));
-  const server = spawn(process.execPath, [CLI, "mcp"], { env: { ...process.env, AGENT_COMPUTER_USE_HOME: stateDir, ...env } });
+  const server = spawn(process.execPath, [CLI, "mcp", ...options], { env: { ...process.env, AGENT_COMPUTER_USE_HOME: stateDir, ...env } });
   const responses = new Map();
   let buffered = "";
   server.stdout.setEncoding("utf8");

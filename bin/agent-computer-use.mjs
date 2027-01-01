@@ -4,9 +4,16 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { Desktop, ensureHelper, stopKeepAwake } from "../src/desktop.mjs";
-import { describeHost, discoverHosts } from "../src/hosts.mjs";
-import {
+import { serverSession, sessionName } from "../src/linux-server.mjs";
+import { deleteKey, readDefaultValue, setDefaultValue } from "../src/windows-registry.mjs";
+
+const [command = "help", ...options] = process.argv.slice(2);
+const name = sessionName(command, options);
+const session = name ? serverSession(name) : null;
+// The host and desktop modules resolve their socket paths at import time.
+const { Desktop, ensureHelper, stopKeepAwake } = await import("../src/desktop.mjs");
+const { describeHost, discoverHosts } = await import("../src/hosts.mjs");
+const {
   browserDataDirectories,
   EXTENSION_ID,
   HOST_LAUNCHER,
@@ -16,8 +23,7 @@ import {
   NATIVE_HOST_NAME,
   stableNodePath,
   STATE_DIR,
-} from "../src/paths.mjs";
-import { deleteKey, readDefaultValue, setDefaultValue } from "../src/windows-registry.mjs";
+} = await import("../src/paths.mjs");
 
 const IS_WINDOWS = process.platform === "win32";
 const PROJECT_DIR = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -30,7 +36,7 @@ const RUNS_FROM_NPM = PROJECT_DIR.split(path.sep).includes("node_modules");
 
 // Folders where Chromium-based browsers look for native messaging host manifests.
 function nativeHostDirectories() {
-  return browserDataDirectories().map((directory) => path.join(directory, "NativeMessagingHosts"));
+  return (session ? [session.profile] : browserDataDirectories()).map((directory) => path.join(directory, "NativeMessagingHosts"));
 }
 
 // On Windows, browsers find native hosts through a registry key whose default value is the
@@ -100,6 +106,7 @@ async function install(extraIds) {
   if (process.platform !== "darwin" && process.platform !== "linux" && !IS_WINDOWS) {
     throw new Error("Agent Computer Use supports macOS, Linux and Windows.");
   }
+  const browser = session?.prepare(options.includes("--deps"));
   fs.mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
 
   // The host only uses Node built-ins, so a copy of its three files runs anywhere.
@@ -146,6 +153,7 @@ async function install(extraIds) {
       console.log(`Skipped the macOS desktop tools: ${error.message}`);
     }
   }
+  if (session) return session.install(browser);
   // On Windows npx is a .cmd script, which agents can only start through cmd.
   const mcpCommand = RUNS_FROM_NPM
     ? IS_WINDOWS
@@ -165,6 +173,7 @@ Next steps:
 }
 
 async function uninstall() {
+  session?.remove();
   // Keep-awake is a launchd job that outlives the agent, so uninstalling has to stop it.
   if (process.platform === "darwin") await stopKeepAwake();
   if (IS_WINDOWS) {
@@ -180,6 +189,7 @@ async function uninstall() {
   fs.rmSync(INSTALLED_HOST_DIR, { recursive: true, force: true });
   fs.rmSync(INSTALLED_EXTENSION_DIR, { recursive: true, force: true });
   fs.rmSync(path.join(STATE_DIR, "desktop"), { recursive: true, force: true });
+  if (session) return console.log("Removed the service and native host. Kept the browser profile.");
   console.log("Removed the native host registration. Remove the extension at chrome://extensions.");
 }
 
@@ -220,6 +230,19 @@ async function doctor() {
   if (hosts.length > 1) {
     note("info", "several profiles are connected: agents use the one you used last, or the one named in AGENT_COMPUTER_USE_PROFILE");
   }
+  if (process.platform === "linux" && (session || process.env.AGENT_COMPUTER_USE_DESKTOP === "1")) {
+    try {
+      const { linuxDesktop } = await import("../src/linux-desktop.mjs");
+      const status = JSON.parse(await linuxDesktop(session, "status"));
+      report(status.accessibility, `X11 ${status.display} and AT-SPI connected`);
+      if (session) {
+        const viewer = path.join(session.runtime, "viewer.sock");
+        report(fs.statSync(viewer, { throwIfNoEntry: false })?.isSocket() === true, `private viewer at ${viewer}`);
+      }
+    } catch (error) {
+      report(false, `Linux desktop unavailable: ${error.message}`);
+    }
+  }
   // Desktop control is optional, so these lines never make doctor fail.
   if (process.platform === "darwin") {
     try {
@@ -239,12 +262,12 @@ async function doctor() {
   process.exitCode = healthy ? 0 : 1;
 }
 
-const [command = "help", ...options] = process.argv.slice(2);
-if (command === "install") {
+if (command === "browser") await session.control(options[0]);
+else if (command === "install") {
   const extraIds = options.flatMap((option, index) => (option === "--extension-id" ? [options[index + 1]] : []));
   await install(extraIds);
 }
 else if (command === "uninstall") await uninstall();
 else if (command === "doctor") await doctor();
-else if (command === "mcp") await (await import("../src/mcp-server.mjs")).startMcpServer();
-else console.log("Usage: agent-computer-use <install [--extension-id <id>] | uninstall | doctor | mcp>");
+else if (command === "mcp") await (await import("../src/mcp-server.mjs")).startMcpServer(session);
+else console.log("Usage: agent-computer-use <install [--extension-id <id>] | uninstall | doctor | mcp | browser start|stop|restart|status> [--server] [--session <name>] [--deps]");

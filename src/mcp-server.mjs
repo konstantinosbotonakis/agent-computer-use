@@ -4,6 +4,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import { BrokerClient } from "./broker-client.mjs";
 import { Browser, defaultGroupColor, GROUP_COLORS, parseSites } from "./browser.mjs";
+import { linuxDesktopEnabled, registerLinuxDesktop } from "./linux-desktop.mjs";
 import { Desktop } from "./desktop.mjs";
 import { describeHost, hostTitle } from "./hosts.mjs";
 
@@ -35,12 +36,13 @@ function errorResult(error) {
   return { content: [{ type: "text", text: error.message }], isError: true };
 }
 
-export async function startMcpServer() {
+export async function startMcpServer(session) {
   const evaluateAllowed = toolAllowed("AGENT_COMPUTER_USE_ALLOW_EVALUATE");
   const claimAllowed = toolAllowed("AGENT_COMPUTER_USE_ALLOW_CLAIM");
   const profileSwitchAllowed = toolAllowed("AGENT_COMPUTER_USE_ALLOW_PROFILE_SWITCH");
   const uploadAllowed = toolAllowed("AGENT_COMPUTER_USE_ALLOW_UPLOAD");
   const browser = new Browser(new BrokerClient({ switching: profileSwitchAllowed }), {
+    virtualDisplay: Boolean(session),
     claim: claimAllowed,
     evaluate: evaluateAllowed,
     sites: parseSites(process.env.AGENT_COMPUTER_USE_SITES),
@@ -373,6 +375,7 @@ export async function startMcpServer() {
   );
 
   if (process.platform === "darwin") registerDesktopTools(tool);
+  if (process.platform === "linux" && linuxDesktopEnabled(session)) registerLinuxDesktop(tool, session);
 
   await server.connect(new StdioServerTransport());
 }
