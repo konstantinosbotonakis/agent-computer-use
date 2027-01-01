@@ -109,7 +109,8 @@ export function serverSession(name) {
     },
     async control(action) {
       if (!["start", "stop", "restart", "status"].includes(action)) throw new Error("Use browser start, stop, restart or status.");
-      systemctl(action === "status" ? "is-active" : action, unit);
+      if (action === "status") return systemctl("show", "--property=ActiveState", "--value", unit);
+      systemctl(action, unit);
       if (action === "start" || action === "restart") await this.ready();
     },
     remove() {

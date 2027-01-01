@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { Browser } from "../src/browser.mjs";
 import { desktopEnvironment, linuxDesktopEnabled, registerLinuxDesktop } from "../src/linux-desktop.mjs";
@@ -91,4 +95,28 @@ test("the Linux reference lists every registered desktop tool exactly once", () 
   const section = readme.split("## Linux desktops")[1].split("### Managed Linux server")[0];
   const documented = [...section.matchAll(/^\| `(desktop_\w+)` \|/gm)].map((match) => match[1]);
   assert.deepEqual(documented.sort(), names.sort());
+});
+
+test("browser status reports stopped and failed sessions but propagates systemd errors", {
+  skip: process.platform !== "linux" || process.getuid() === 0,
+}, (t) => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "acu-status-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(path.join(dir, "systemctl"), `#!/bin/sh
+if [ "$STATE" = error ]; then echo "Cannot connect to bus" >&2; exit 1; fi
+echo "$STATE"
+if [ "$2" = is-active ] && [ "$STATE" != active ]; then exit 3; fi
+`, { mode: 0o700 });
+  const cli = fileURLToPath(new URL("../bin/agent-computer-use.mjs", import.meta.url));
+  const run = (state) => spawnSync(process.execPath, [cli, "browser", "status", "--session", "worker"], {
+    encoding: "utf8", env: { ...process.env, PATH: dir, STATE: state },
+  });
+  for (const state of ["active", "inactive", "failed"]) {
+    const result = run(state);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), state);
+  }
+  const error = run("error");
+  assert.notEqual(error.status, 0);
+  assert.match(error.stderr, /Cannot connect to bus/);
 });

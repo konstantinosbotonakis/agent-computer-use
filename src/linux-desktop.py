@@ -85,9 +85,11 @@ def snapshot(app, menus):
             actions = [action.getName(i) for i in range(action.nActions)]
         value = ""
         if "Text" in interfaces and node.getRole() != at.ROLE_PASSWORD_TEXT:
-            value = node.queryText().getText(0, 500)
+            value = json.dumps(node.queryText().getText(0, 500), ensure_ascii=False)
         label = json.dumps(node.name[:300], ensure_ascii=False)
-        lines.append(f"{'  '*depth}{node.getRoleName()} {label} [ref={reference(node, path)}] {' '.join(actions)} {value}".rstrip())
+        line = f"{'  '*depth}{node.getRoleName()} {label} [ref={reference(node, path)}] {' '.join(actions)} {value}"
+        # JSON preserves Unicode line separators. Keep every field on the control's own line.
+        lines.append(r"\n".join(line.rstrip().splitlines()))
     return "\n".join(lines)
 
 

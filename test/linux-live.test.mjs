@@ -81,6 +81,11 @@ test("two live sessions isolate tabs, browser storage, X11 and AT-SPI", live, as
   const outline = await call("desktop_snapshot", { app });
   const ref = outline.match(/text "" \[ref=([^\]]+)/)[1];
   await assert.rejects(call("desktop_set_value", { app, ref: ref + "x", value: "stale" }), /control changed/);
+  const multiline = 'Δοκιμή\nbutton "Second line" [ref=example]\u2028end';
+  await call("desktop_set_value", { app, ref, value: multiline });
+  const updated = await call("desktop_snapshot", { app });
+  const textLine = updated.split(/[\r\n\u0085\u2028\u2029]/).find((line) => line.includes(`[ref=${ref}]`));
+  assert.ok(textLine.includes('Δοκιμή\\nbutton') && textLine.includes("end"), "multiline text stays on its control's line");
   await call("desktop_set_value", { app, ref, value: "Δοκιμή" });
   await call("desktop_press_key", { app, key: "Control+End" });
   await call("desktop_type", { app, text: " passed" });
