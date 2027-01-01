@@ -18,20 +18,26 @@ export function sessionName(command, options) {
 }
 
 export function serverUnit(name, browser) {
+  const home = `%h/.agent-computer-use/servers/${name}`;
+  const runtime = `%t/acu-${name}`;
+  // Start clean before D-Bus itself launches. Otherwise services it activates and
+  // desktop apps can inherit the login session's AT_SPI_BUS_ADDRESS or display.
+  const environment = [
+    "PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8", "USER=%u", "LOGNAME=%u",
+    "QT_ACCESSIBILITY=1",
+    `HOME=${home}`, `XDG_CONFIG_HOME=${home}/config`, `XDG_RUNTIME_DIR=${runtime}`, `RUNTIME_DIRECTORY=${runtime}`,
+  ].join(" ");
   return `[Unit]
 Description=Agent Computer Use desktop (${name})
 StartLimitIntervalSec=60
 StartLimitBurst=5
 
 [Service]
-WorkingDirectory=%h/.agent-computer-use/servers/${name}
+WorkingDirectory=${home}
 RuntimeDirectory=acu-${name}
 RuntimeDirectoryMode=0700
 UMask=0077
-Environment=XDG_RUNTIME_DIR=%t/acu-${name}
-Environment=XDG_CONFIG_HOME=%h/.agent-computer-use/servers/${name}/config
-Environment=HOME=%h/.agent-computer-use/servers/${name}
-ExecStart=/usr/bin/dbus-run-session -- /usr/bin/python3 -I server.py ${browser}
+ExecStart=/usr/bin/env -i ${environment} /usr/bin/dbus-run-session -- /usr/bin/python3 -I server.py ${browser}
 Restart=always
 RestartSec=3
 TimeoutStopSec=15

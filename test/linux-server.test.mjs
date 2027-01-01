@@ -29,7 +29,10 @@ test("supervised desktops use distinct private runtime directories and recover o
   assert.match(unit, /Restart=always/);
   assert.match(unit, /RuntimeDirectory=acu-worker-2\n/);
   assert.match(unit, /RuntimeDirectoryMode=0700/);
-  assert.ok(unit.includes("Environment=XDG_RUNTIME_DIR=%t/acu-worker-2"));
+  assert.ok(unit.includes("XDG_RUNTIME_DIR=%t/acu-worker-2"));
+  assert.match(unit, /^ExecStart=\/usr\/bin\/env -i .* \/usr\/bin\/dbus-run-session -- /m);
+  assert.ok(unit.includes("QT_ACCESSIBILITY=1"));
+  assert.doesNotMatch(unit, /AT_SPI_BUS_ADDRESS|NO_AT_BRIDGE/);
   assert.match(unit, /UMask=0077/);
   assert.doesNotMatch(unit, /--no-sandbox|remote-debugging/);
 });

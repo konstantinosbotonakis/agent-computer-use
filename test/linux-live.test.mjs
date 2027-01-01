@@ -46,6 +46,11 @@ test("two live sessions isolate tabs, browser storage, X11 and AT-SPI", live, as
   // before opening tabs or launching an app through the accessibility bus.
   assert.ok(statuses.some(({ display }) => /^:[1-9]\d*$/.test(display)));
   await Promise.all(clients.map((call) => call("desktop_screenshot")));
+  // A working bus alone is insufficient if the browser joined the login session's bus.
+  const browsers = await Promise.all(clients.map(async (call) =>
+    JSON.parse(await call("desktop_apps")).filter(({ app }) => /brave|chromium/i.test(app))));
+  for (const apps of browsers) assert.equal(apps.length, 1, "each desktop must see its own browser");
+  assert.notEqual(browsers[0][0].pid, browsers[1][0].pid);
   const tabs = [];
   try {
     await Promise.all(clients.map(async (call, i) => {
