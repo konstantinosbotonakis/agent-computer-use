@@ -210,17 +210,19 @@ export class Browser {
   #stopped = new Map(); // tab id -> why the agent lost the tab, until it claims the tab again
   #sites; // the sites agents may use, or null for all
   #removeExtensionFrames;
+  #virtualDisplay;
   #calls = new Map(); // tab id -> tool calls under way on it
 
   // claim and evaluate say whether the tab_claim and evaluate tools are on, so that what Browser tells
   // an agent never sends it to a tool it does not have. sites is the list from parseSites.
   // removeExtensionFrames lets the extension remove other extensions' frames that keep the debugger out.
-  constructor(broker, { loadTimeoutMs = LOAD_TIMEOUT_MS, claim = true, evaluate = true, sites = null, removeExtensionFrames = true } = {}) {
+  constructor(broker, { loadTimeoutMs = LOAD_TIMEOUT_MS, claim = true, evaluate = true, sites = null, removeExtensionFrames = true, virtualDisplay = false } = {}) {
     this.#broker = broker;
     this.#loadTimeoutMs = loadTimeoutMs;
     this.#hints = { claim, evaluate };
     this.#sites = sites;
     this.#removeExtensionFrames = removeExtensionFrames;
+    this.#virtualDisplay = virtualDisplay;
     broker.onEvent((message) => this.#handleEvent(message));
   }
 
@@ -913,6 +915,28 @@ export class Browser {
     return `Scrolled to ${position.scrollY} of ${position.pageHeight} pixels (viewport ${position.viewportHeight}).`;
   }
 
+  // On virtual X11 displays Chromium can hold a frame until another read asks for a paint.
+  // Request at most two further frames while the first is outstanding. Never activate the tab.
+  async #capture(tabId, options) {
+    const capture = () => this.cdp(tabId, "Page.captureScreenshot", options, 20_000);
+    const first = capture();
+    if (!this.#virtualDisplay) return first;
+    const pending = [first];
+    for (const ms of [500, 2500]) {
+      let timer;
+      try {
+        const elapsed = new Promise((resolve) => { timer = setTimeout(resolve, ms); });
+        const result = await Promise.race([...pending, elapsed]);
+        if (result) return result;
+      } finally {
+        clearTimeout(timer);
+      }
+      this.#requireSite(tabId, this.#state(tabId));
+      pending.push(capture());
+    }
+    return Promise.race(pending);
+  }
+
   // A full page screenshot is a jpeg unless png is asked for, because a long page is far smaller as a jpeg.
   async screenshot(tabId, { fullPage = false, format = fullPage ? "jpeg" : "png", ref }) {
     await this.#ready(tabId);
@@ -930,7 +954,7 @@ export class Browser {
       const scale = Math.min(1, MAX_SCREENSHOT_SIDE / longestSide);
       options.clip = { x: 0, y: 0, width: cssContentSize.width, height: cssContentSize.height, scale };
     }
-    const { data } = await this.cdp(tabId, "Page.captureScreenshot", options, 20_000);
+    const { data } = await this.#capture(tabId, options);
     // The tab may have gone to another site while the picture was taken.
     this.#requireSite(tabId, this.#state(tabId));
     return { data, mimeType: `image/${format}` };
@@ -1076,7 +1100,7 @@ export class Browser {
       return;
     }
     try {
-      const png = Buffer.from((await this.cdp(tabId, "Page.captureScreenshot", { format: "png" }, 20_000)).data, "base64");
+      const png = Buffer.from((await this.#capture(tabId, { format: "png" })).data, "base64");
       if (!this.#onSite(state)) throw new Error("another site");
       if (recording.frames.length && !pngHeader(png).equals(pngHeader(recording.frames[0].png))) throw new Error("another size");
       if (recording.bytes + png.length > MAX_RECORDING_BYTES) throw new Error("full");

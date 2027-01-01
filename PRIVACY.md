@@ -13,6 +13,12 @@ The extension works only when coding agents on your computer ask it to. It handl
 
 If you tick **Let agents read pages without the debugging bar** in the popup, Chrome gives the extension access to `http` and `https` sites. The extension uses it only in tabs agents control. There it reads the page with its own scripts instead of the debugger, shows a Stop button, and removes frames of other extensions that keep the debugger out, such as a password manager's offer to save a login. It reads nothing more than the list above, and nothing from your other tabs. Clearing the box takes the access away.
 
+## Desktop tools and Linux servers
+
+If you enable desktop access, an agent can read application names, window titles, controls, text and screenshots. It can also launch apps and send input. Desktop access can show information outside the browser tabs an agent controls.
+
+A managed Linux session runs on your chosen machine. Its browser profile, downloads and application settings persist under `~/.agent-computer-use/servers/<name>`. Uninstalling the session keeps these files. Its viewer uses private Unix sockets. Forwarding the viewer over SSH sends screen contents to the connected viewer and lets the viewer control the desktop. Protect that connection as you would a login.
+
 ## What is stored on your computer
 
 The extension keeps three small values in Chrome's extension storage (`chrome.storage.local`), in your profile on your computer. Chrome removes them when you remove the extension.
@@ -27,13 +33,13 @@ When an agent records a tab with `recording`, the local program saves screenshot
 
 ## Where that data goes
 
-The extension sends the data above only to the Agent Computer Use program on the same computer, through Chrome native messaging. That program passes it to the coding agents you connected. It does not leave your computer through the extension or the program.
+The extension sends the data above only to the Agent Computer Use program on the same computer, through Chrome native messaging. That program passes it to the coding agents you connected. The optional Linux viewer shares the display with clients you connect.
 
 What a coding agent does with the data after that is governed by that agent and its provider, not by Agent Computer Use. Many agents send what they read, including page content, tab titles and addresses, your account email and your profile names, to a cloud AI model.
 
 ## What is not collected
 
-Custom Services Limited collects nothing. The extension and the local program contain no analytics, telemetry, advertising or remote servers, and they send nothing to anyone. Beyond what Chrome keeps while a tab is open, the only things they store are the ones listed under "What is stored on your computer".
+Custom Services Limited collects nothing. The extension and the local program contain no analytics, telemetry or advertising. Your browser and other applications have their own privacy settings. Beyond what Chrome keeps while a tab is open, the only things they store are the ones listed under "What is stored on your computer".
 
 ## Limited use
 
