@@ -231,19 +231,21 @@ async function doctor() {
     note("info", "several profiles are connected: agents use the one you used last, or the one named in AGENT_COMPUTER_USE_PROFILE");
   }
   if (process.platform === "linux" && (session || process.env.AGENT_COMPUTER_USE_DESKTOP === "1")) {
+    // A managed session requires its desktop even when the MCP desktop tools are hidden.
+    const desktopCheck = session ? report : (ok, message) => note(ok ? "info" : "warn", message);
     try {
       const { linuxDesktop } = await import("../src/linux-desktop.mjs");
       const status = JSON.parse(await linuxDesktop(session, "status"));
-      report(status.accessibility, `X11 ${status.display} and AT-SPI connected`);
+      desktopCheck(status.accessibility, status.accessibility ? `X11 ${status.display} and AT-SPI connected` : `AT-SPI unavailable on ${status.display}`);
       if (session) {
         const viewer = path.join(session.runtime, "viewer.sock");
         report(fs.statSync(viewer, { throwIfNoEntry: false })?.isSocket() === true, `private viewer at ${viewer}`);
       }
     } catch (error) {
-      report(false, `Linux desktop unavailable: ${error.message}`);
+      desktopCheck(false, `Linux desktop unavailable: ${error.message}`);
     }
   }
-  // Desktop control is optional, so these lines never make doctor fail.
+  // Mac app control is optional, so these lines never make doctor fail.
   if (process.platform === "darwin") {
     try {
       const status = JSON.parse(await new Desktop().status());

@@ -1,14 +1,17 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFile, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { test } from "node:test";
 import { Browser } from "../src/browser.mjs";
 import { desktopEnvironment, linuxDesktopEnabled, registerLinuxDesktop } from "../src/linux-desktop.mjs";
 import { sessionName, serverUnit } from "../src/linux-server.mjs";
 import { createFakeBroker } from "./fake-broker.mjs";
+import { tempState } from "./fake-hosts.mjs";
+import { installEnvironment } from "./install-environment.mjs";
 
 test("a server session never falls back to another profile on invalid input", () => {
   assert.equal(sessionName("install", []), null);
@@ -122,4 +125,30 @@ if [ "$2" = is-active ] && [ "$STATE" != active ]; then exit 3; fi
   const error = run("error");
   assert.notEqual(error.status, 0);
   assert.match(error.stderr, /Cannot connect to bus/);
+});
+
+test("doctor distinguishes optional Linux desktop warnings from browser and managed session failures", {
+  skip: process.platform !== "linux" || process.getuid() === 0,
+}, async (t) => {
+  const state = tempState(t);
+  const cli = fileURLToPath(new URL("../bin/agent-computer-use.mjs", import.meta.url));
+  const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  const home = path.join(state.dir, ".agent-computer-use", "servers", "default");
+  const { env } = installEnvironment(state.dir, {
+    AGENT_COMPUTER_USE_HOME: home, AGENT_COMPUTER_USE_DESKTOP: "1", DISPLAY: "", XDG_RUNTIME_DIR: state.dir,
+  });
+  const run = (...args) => promisify(execFile)(process.execPath, [cli, ...args], { env });
+  await run("install");
+  await assert.rejects(run("doctor"), { code: 1, stdout: /FAIL extension not reachable/ });
+
+  await state.listen(path.join(home, "broker.sock"), { version });
+  const { stdout } = await run("doctor");
+  assert.match(stdout, /^warn Linux desktop unavailable/m);
+  assert.doesNotMatch(stdout, /^FAIL/m);
+
+  // The same healthy host with a missing managed display must still fail.
+  const manifests = path.join(home, "profile", "NativeMessagingHosts");
+  mkdirSync(manifests, { recursive: true });
+  writeFileSync(path.join(manifests, "com.agentcomputeruse.host.json"), "{}");
+  await assert.rejects(run("doctor", "--server"), { code: 1, stdout: /^FAIL Linux desktop unavailable/m });
 });

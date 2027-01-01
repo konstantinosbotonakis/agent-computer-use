@@ -30,7 +30,7 @@ Then:
 
 1. Open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and choose `~/.agent-computer-use/extension`. This step goes away once the extension is listed on the Chrome Web Store.
 2. Add the MCP server to your agent (below).
-3. Check the setup with `npx @csltd/agent-computer-use doctor`. Every line should say `ok`. Lines that say `info` or `warn` are about the optional Mac app tools and do not make `doctor` fail.
+3. Check the setup with `npx @csltd/agent-computer-use doctor`. Browser checks should say `ok`. Optional desktop checks on macOS and Linux report `info` or `warn` without changing the exit status.
 
 The extension cannot work on its own. Chrome only lets an extension talk to programs on your computer through a native messaging host, so the `install` step is always needed. A Chrome Web Store install has a different extension ID; register it with `npx @csltd/agent-computer-use install --extension-id <id>`.
 
@@ -219,7 +219,7 @@ agent-computer-use mcp --server
 
 `--deps` runs apt through sudo for the desktop packages. It uses Debian Chromium or Brave from an already configured Brave repository on Ubuntu. Ubuntu's Chromium Snap is unsuitable for this native host setup. Omit `--deps` when the packages are present. The browser must support loading unpacked extensions. To run before login and after logout, enable lingering for the account with `loginctl enable-linger "$USER"`.
 
-Each session has a systemd user service with a virtual X11 display, Openbox, a private accessibility bus, a persistent browser profile and a noVNC viewer. Set `AGENT_COMPUTER_USE_DESKTOP=0` on the MCP process to hide desktop tools. Closing the browser restarts that desktop, including its display. Save work before restarting, reinstalling or stopping it. Apps and tabs may close. The profile stays under `~/.agent-computer-use/servers/<name>/profile`.
+Each session has a systemd user service with a virtual X11 display, Openbox, a private accessibility bus, a persistent browser profile and a noVNC viewer. With `--server` or `--session`, `doctor` exits with an error if the display, accessibility bus or viewer socket is unavailable. Set `AGENT_COMPUTER_USE_DESKTOP=0` on the MCP process to hide desktop tools. Closing the browser restarts that desktop, including its display. Save work before restarting, reinstalling or stopping it. Apps and tabs may close. The profile stays under `~/.agent-computer-use/servers/<name>/profile`.
 
 ```sh
 agent-computer-use browser status
